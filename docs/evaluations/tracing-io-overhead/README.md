@@ -31,7 +31,7 @@ tests, or benchmarks. Allocation probes do not establish latency or throughput g
 Use a baseline checkout containing the production source to compare with the current tree:
 
 ```bash
-dotnet run --file scripts/CompareTracingIoOverhead.cs -- \
+dotnet run --file scripts/observability/CompareTracingIoOverhead.cs -- \
   --compare-source --baseline-source /private/tmp/requestbatcher-tracing-baseline \
   /private/tmp/requestbatcher-tracing-comparison
 ```
@@ -44,7 +44,7 @@ published 0.2.4 and 0.3.2 packages. Package references and hashes are checked by
 For the lightweight-handler package comparison, use:
 
 ```bash
-dotnet run --file scripts/CompareTracingOverhead.cs -- /private/tmp/requestbatcher-tracing-overhead
+dotnet run --file scripts/observability/CompareTracingOverhead.cs -- /private/tmp/requestbatcher-tracing-overhead
 ```
 
 This compares published 0.2.4 with current source. `--prepare-only` restores and verifies its baseline without running
@@ -57,21 +57,21 @@ Run the current single-submission probe in separate processes. It performs ten w
 requested number of waves; cleanup diagnostics include warmup, while the allocation window excludes it.
 
 ```bash
-dotnet run --file scripts/ProfileTracingAllocations.cs --configuration Release -- Disabled 30
-dotnet run --file scripts/ProfileTracingAllocations.cs --configuration Release -- Sample0 30
-dotnet run --file scripts/ProfileTracingAllocations.cs --configuration Release -- Sample100 30
+dotnet run --file scripts/observability/ProfileTracingAllocations.cs --configuration Release -- Disabled 30
+dotnet run --file scripts/observability/ProfileTracingAllocations.cs --configuration Release -- Sample0 30
+dotnet run --file scripts/observability/ProfileTracingAllocations.cs --configuration Release -- Sample100 30
 ```
 
 For allocation attribution, use Microsoft's [dotnet-trace tool](https://learn.microsoft.com/en-us/dotnet/core/diagnostics/dotnet-trace).
 Build the probe before collecting a trace so the captured process runs the workload without a build:
 
 ```bash
-dotnet build scripts/ProfileTracingAllocations.cs --configuration Release \
+dotnet build scripts/observability/ProfileTracingAllocations.cs --configuration Release \
   --output /private/tmp/requestbatcher-allocation-probe
 dotnet-trace collect --profile gc-verbose --providers RequestBatcher-AllocationProbe \
   --output /private/tmp/requestbatcher-sample0.nettrace -- \
   dotnet /private/tmp/requestbatcher-allocation-probe/ProfileTracingAllocations.dll Sample0 500
-dotnet run --file scripts/AnalyzeAllocationTrace.cs -- \
+dotnet run --file scripts/observability/AnalyzeAllocationTrace.cs -- \
   /private/tmp/requestbatcher-sample0.nettrace /private/tmp/requestbatcher-sample0
 ```
 

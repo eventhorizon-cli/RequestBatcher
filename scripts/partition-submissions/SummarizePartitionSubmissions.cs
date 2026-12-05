@@ -27,7 +27,7 @@ internal static class SummarizePartitionSubmissions
     {
         if (args is ["--help"])
         {
-            Console.WriteLine("Usage: dotnet run --file scripts/SummarizePartitionSubmissions.cs -- <benchmark-report.csv> <benchmark.log> <output-directory>");
+            Console.WriteLine("Usage: dotnet run --file scripts/partition-submissions/SummarizePartitionSubmissions.cs -- <benchmark-report.csv> <benchmark.log> <output-directory>");
             Console.WriteLine("Reads one partition-submission API experiment (6 cases, two diagnostic records per case) and writes summary.csv and diagnostics.jsonl.");
             return 0;
         }

@@ -5,6 +5,8 @@ control, see the [external I/O experiment](README.io.md).
 For current-source paced arrivals, slot utilization, caller tail latency, and
 PostgreSQL/Redis comparisons, see the [arrival-rate probe](README.arrival.md).
 
+The [templates](templates) directory holds the source copied into the temporary benchmark and HTTP server projects.
+
 Run from the repository root with the SDK selected by `global.json`:
 
 The script and every temporary evaluation project it generates target .NET 10 and C# 12.
@@ -14,14 +16,16 @@ dotnet run --file scripts/scheduling-evaluation/EvaluateScheduling.cs -- --outpu
 ```
 
 The script builds an isolated copy of the current library in a temporary directory.
-It adds one experimental switch only to that copy: after the execution permit and
-in-flight registration, the offload variant schedules the call to
-`_batchConsumer.ExecuteAsync` and keeps the existing `ProcessBatchAsync(ValueTask)`
-cleanup path. The checkout's runtime and public options are unchanged. The offload
-variant is a performance probe, not a proposed implementation: moving
-`TryStartProcessing` into the scheduled delegate changes the cancellation window,
-and the prototype has explicit cleanup for a synchronous invocation failure.
-A production design needs to resolve that boundary and scheduling-failure cleanup.
+It adds one experimental switch only to that copy: after acquiring an execution
+permit, the offload variant schedules `_batchConsumer.ExecuteAsync` on an isolated
+ThreadPool delegate. The permit stays held until that delegate finishes, and its
+`finally` releases the permit after success or failure. The dispatch loop receives
+the first worker failure through its existing cancellation signal. The checkout's
+runtime and public options are unchanged. This remains a performance probe, not a
+proposed implementation: `TryStartProcessing` runs in the scheduled delegate, so
+caller cancellation may win until the delegate begins; a production design would
+need to decide where that dispatch boundary belongs and retain cleanup guarantees
+when scheduling fails.
 
 Run the deterministic scheduling self-check without the matrix:
 

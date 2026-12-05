@@ -66,7 +66,7 @@ internal static class CompareTracingIoOverhead
 
         try
         {
-            var repo = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(SourceFile())!, ".."));
+            var repo = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(SourceFile())!, "..", ".."));
             var parent = Path.GetFullPath(parentArgument ?? Path.Combine(Path.GetTempPath(), "requestbatcher-tracing-io"));
             var artifacts = Path.Combine(parent, $"run-{Guid.NewGuid():N}");
             Directory.CreateDirectory(artifacts);

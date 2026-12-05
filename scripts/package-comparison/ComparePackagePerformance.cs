@@ -19,7 +19,7 @@ internal static class ComparePackagePerformance
     {
         if (args is ["--help"])
         {
-            Console.WriteLine("ComparePackagePerformance <baseline-version> <candidate-version> [artifact-parent] [--prepare-only]\nCompares exact stable NuGet packages using identical .NET 10 response workloads (typed/delegate; single/explicit/mixed; zero/20 ms downstream delay). Runs two rounds in opposite version order, one process per package per round, three warmups and eight adaptive 200 ms measurement iterations. Retains isolated projects, package/source hashes, logs, raw reports, samples.csv, and comparison.csv. --prepare-only restores and builds both projects without measuring.");
+            Console.WriteLine("Usage: dotnet run --file scripts/package-comparison/ComparePackagePerformance.cs -- <baseline-version> <candidate-version> [artifact-parent] [--prepare-only]\nCompares exact stable NuGet packages using identical .NET 10 response workloads (typed/delegate; single/explicit/mixed; zero/20 ms downstream delay). Runs two rounds in opposite version order, one process per package per round, three warmups and eight adaptive 200 ms measurement iterations. Retains isolated projects, package/source hashes, logs, raw reports, samples.csv, and comparison.csv. --prepare-only restores and builds both projects without measuring.");
             return 0;
         }
 
@@ -36,7 +36,7 @@ internal static class ComparePackagePerformance
 
         try
         {
-            var repo = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(SourceFile())!, ".."));
+            var repo = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(SourceFile())!, "..", ".."));
             var parent = Path.GetFullPath(positional.ElementAtOrDefault(2) ??
                 Path.Combine(Path.GetTempPath(), "requestbatcher-package-performance"));
             var artifacts = Path.Combine(parent, $"run-{Guid.NewGuid():N}");

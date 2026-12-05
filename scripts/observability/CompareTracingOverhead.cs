@@ -27,7 +27,7 @@ internal static class CompareTracingOverhead
 
         try
         {
-            var repo = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(SourceFile())!, ".."));
+            var repo = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(SourceFile())!, "..", ".."));
             var parent = Path.GetFullPath(positional.FirstOrDefault() ?? Path.Combine(Path.GetTempPath(), "requestbatcher-tracing-overhead"));
             var artifacts = Path.Combine(parent, $"run-{Guid.NewGuid():N}");
             var baseline = Path.Combine(artifacts, "baseline-project");

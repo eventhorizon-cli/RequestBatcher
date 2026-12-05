@@ -1,7 +1,7 @@
 #:property TargetFramework=net10.0
 #:property PublishAot=false
 #:property LangVersion=12.0
-#:project ../tests/RequestBatcher.Benchmarks/RequestBatcher.Benchmarks.csproj
+#:project ../../tests/RequestBatcher.Benchmarks/RequestBatcher.Benchmarks.csproj
 
 using System.Diagnostics.Tracing;
 using RequestBatcher.Benchmarks.InMemory;
