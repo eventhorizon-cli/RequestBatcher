@@ -1,17 +1,20 @@
 #:property TargetFramework=net10.0
 #:property PublishAot=false
 #:property LangVersion=12.0
-#:project ../src/RequestBatcher/RequestBatcher.csproj
-#:project Common/RequestBatcher.ScriptUtilities.csproj
+#:project ../../src/RequestBatcher/RequestBatcher.csproj
+#:project ../Common/RequestBatcher.ScriptUtilities.csproj
+#:project Model/RequestBatcher.MockModel.csproj
 
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using RequestBatcher;
 using RequestBatcher.ScriptUtilities;
+using RequestBatcher.MockModel;
 
 internal static class MeasurePacedBatchFanout
 {
@@ -24,14 +27,17 @@ internal static class MeasurePacedBatchFanout
                   [--rate 500] [--seconds 20] [--warmup-seconds 3]
                   [--submission-size 20] [--batch-size 120] [--concurrency 2]
                   [--downstream-batch-size 30] [--delay-ms 20] [--pending-capacity 65536]
+                  [--profile PATH] [--seed 1]
+                A JSON profile supplies empirical submission sizes, downstream delays, and burst timing.
+                It replaces --submission-size and --delay-ms. Rate is submissions/second (fractional values supported).
                 Open-loop submissions of unique items; queries simulate I/O using Task.Delay.
                 Direct mode queries each submission, splitting it into parallel calls only if it exceeds
                 --downstream-batch-size. Batcher mode combines queued items before applying the same limit.
                 Writes JSON and a .samples.csv sidecar. Requires .NET 10; use --configuration Release.
-                Bounds: rate 1..10000, seconds 1..300, warmup 0..30, concurrency 1..256,
+                Bounds: rate (0,10000], seconds 1..300, warmup 0..30, concurrency 1..256,
                 sizes/capacity 1..65536, delay 0..60000 ms, at most 500000 submissions and
                 10000000 items per phase. Each phase has a 120-second additional drain timeout.
-                No external services. Delays are fixed per query; no random latency distribution.
+                Without a profile, arrivals are uniform and each downstream query uses the fixed delay.
                 """);
             return 0;
         }
@@ -89,7 +95,7 @@ internal static class MeasurePacedBatchFanout
 
     private static async Task<Run> RunAsync(Options options, int seconds, StateHolder holder, IRequestBatcher<int, long>? batcher)
     {
-        var count = checked(options.Rate * seconds);
+        var count = (int)Math.Ceiling(options.Rate * seconds);
         var state = new Run(count, options);
         holder.Current = state;
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(seconds + 120));
@@ -101,7 +107,9 @@ internal static class MeasurePacedBatchFanout
             {
                 for (var index = 0; index < count; index++)
                 {
-                    var target = state.StartTicks + (long)Math.Round((double)index * Stopwatch.Frequency / options.Rate);
+                    var nominalSeconds = index / options.Rate;
+                    var arrivalSeconds = options.Profile?.ArrivalSeconds(nominalSeconds) ?? nominalSeconds;
+                    var target = state.StartTicks + (long)Math.Round(arrivalSeconds * Stopwatch.Frequency);
                     state.Scheduled[index] = target;
                     WaitUntil(target, cancellation.Token);
                     state.Sent[index] = Stopwatch.GetTimestamp();
@@ -136,9 +144,9 @@ internal static class MeasurePacedBatchFanout
         state.CpuMilliseconds = (process.TotalProcessorTime - state.CpuBefore).TotalMilliseconds;
         if (state.QueryCounts.Any(value => value != 1) || state.Completed.Any(value => value == 0) ||
             state.Downstream.Active != 0 || state.Handler.Active != 0 ||
-            state.Downstream.Items != count * options.SubmissionSize ||
+            state.Downstream.Items != state.QueryCounts.Length ||
             state.Downstream.MaximumSize > options.DownstreamBatchSize ||
-            (batcher is not null && (state.Handler.Items != count * options.SubmissionSize || state.Handler.Peak > options.Concurrency ||
+            (batcher is not null && (state.Handler.Items != state.QueryCounts.Length || state.Handler.Peak > options.Concurrency ||
                 state.HandlerCounts.Any(value => value != 1) ||
                 state.Handler.MaximumSize > options.BatchSize ||
                 state.Downstream.Peak > options.Concurrency * (int)Math.Ceiling(options.BatchSize / (double)options.DownstreamBatchSize))))
@@ -154,17 +162,9 @@ internal static class MeasurePacedBatchFanout
         IReadOnlyList<long> responses;
         if (batcher is null)
         {
-            if (requests.Length <= state.Options.DownstreamBatchSize)
-            {
-                var values = await QueryAsync(state, requests).ConfigureAwait(false);
-                responses = values.Select(value => value.Value).ToArray();
-            }
-            else
-            {
-                var calls = requests.Chunk(state.Options.DownstreamBatchSize).Select(chunk => QueryAsync(state, chunk)).ToArray();
-                var values = await Task.WhenAll(calls).ConfigureAwait(false);
-                responses = values.SelectMany(chunk => chunk).Select(value => value.Value).ToArray();
-            }
+            var values = await MockBatchHandler.ExecuteAsync(requests, state.Options.DownstreamBatchSize, state.Query)
+                .ConfigureAwait(false);
+            responses = values.Select(value => value.Value).ToArray();
         }
         else
         {
@@ -190,7 +190,7 @@ internal static class MeasurePacedBatchFanout
         {
             throw new InvalidOperationException("Invalid downstream query size.");
         }
-        var start = state.Downstream.Start(requests.Length);
+        var start = state.Downstream.Start(requests.Length, out var activeCalls);
         try
         {
             foreach (var request in requests)
@@ -200,7 +200,8 @@ internal static class MeasurePacedBatchFanout
                     throw new InvalidOperationException($"Duplicate handling for item {request}.");
                 }
             }
-            await Task.Delay(state.Options.DelayMilliseconds, state.CancellationToken).ConfigureAwait(false);
+            await MockBatchHandler.SimulateCallAsync(requests.Length, activeCalls, state.NextDelay(), state.CancellationToken)
+                .ConfigureAwait(false);
             return requests.Select(request => new KeyValuePair<int, long>(request, Transform(request))).ToArray();
         }
         finally
@@ -241,6 +242,8 @@ internal static class MeasurePacedBatchFanout
         var lateness = run.Sent.Zip(run.Scheduled, Milliseconds).ToArray();
         var intervals = run.Sent.Skip(1).Zip(run.Sent, Milliseconds).ToArray();
         var quarter = Math.Max(1, actualLatency.Length / 4);
+        var sizes = Array.ConvertAll(run.Requests, items => items.Length);
+        var firstHandleStarts = run.FirstHandleStarts;
         return new
         {
             Runtime = RuntimeInformation.FrameworkDescription,
@@ -253,9 +256,13 @@ internal static class MeasurePacedBatchFanout
             Configuration = "Release",
 #endif
             Options = options,
-            options.SubmissionSize,
+            SubmissionSize = options.Profile is null ? (int?)options.SubmissionSize : null,
+            SubmissionSizes = Describe(sizes.Select(size => (double)size).ToArray()),
+            InputFingerprint = Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(sizes.AsSpan()))),
+            FirstHandleWaitMilliseconds = firstHandleStarts is null ? null :
+                Describe(run.Requests.Select((items, index) => Milliseconds(items.Min(id => firstHandleStarts[id]), run.Sent[index])).ToArray()),
             options.DownstreamBatchSize,
-            SimulatedDownstreamMilliseconds = options.DelayMilliseconds,
+            SimulatedDownstreamMilliseconds = options.Profile is null ? (int?)options.DelayMilliseconds : null,
             PartitionCount = 1,
             options.PendingCapacity,
             Observability = "No ActivityListener, MeterListener, or OpenTelemetry provider",
@@ -299,9 +306,9 @@ internal static class MeasurePacedBatchFanout
     }
 
     private sealed record Options(
-        string Mode, string Output, int Rate = 500, int Seconds = 20, int WarmupSeconds = 3,
+        string Mode, string Output, double Rate = 500, int Seconds = 20, int WarmupSeconds = 3,
         int BatchSize = 120, int Concurrency = 2, int SubmissionSize = 20, int DownstreamBatchSize = 30,
-        int DelayMilliseconds = 20, int PendingCapacity = 65_536)
+        int DelayMilliseconds = 20, int PendingCapacity = 65_536, int Seed = 1, MockWorkloadProfile? Profile = null)
     {
         public static Options Parse(string[] args)
         {
@@ -314,24 +321,34 @@ internal static class MeasurePacedBatchFanout
             {
                 if (args[index] is not ("--mode" or "--output" or "--rate" or "--seconds" or "--warmup-seconds" or
                     "--batch-size" or "--concurrency" or "--submission-size" or "--downstream-batch-size" or
-                    "--delay-ms" or "--pending-capacity") || !values.TryAdd(args[index], args[index + 1]))
+                    "--delay-ms" or "--pending-capacity" or "--seed" or "--profile") || !values.TryAdd(args[index], args[index + 1]))
                 {
                     throw new ArgumentException($"Unknown or duplicate argument: {args[index]}");
                 }
             }
             int Number(string name, int fallback) => values.TryGetValue(name, out var value) ? int.Parse(value, CultureInfo.InvariantCulture) : fallback;
+            MockWorkloadProfile? profile = null;
+            if (values.TryGetValue("--profile", out var profilePath))
+            {
+                if (values.ContainsKey("--submission-size") || values.ContainsKey("--delay-ms"))
+                {
+                    throw new ArgumentException("Use either --profile or the fixed --submission-size and --delay-ms options.");
+                }
+                profile = MockWorkloadProfile.Load(profilePath);
+            }
+            var rate = double.Parse(values.GetValueOrDefault("--rate", "500"), CultureInfo.InvariantCulture);
             var result = new Options(
                 values.GetValueOrDefault("--mode", "batcher"), values.GetValueOrDefault("--output", ""),
-                Number("--rate", 500), Number("--seconds", 20), Number("--warmup-seconds", 3),
+                rate, Number("--seconds", 20), Number("--warmup-seconds", 3),
                 Number("--batch-size", 120), Number("--concurrency", 2), Number("--submission-size", 20),
-                Number("--downstream-batch-size", 30), Number("--delay-ms", 20), Number("--pending-capacity", 65_536));
+                Number("--downstream-batch-size", 30), Number("--delay-ms", 20), Number("--pending-capacity", 65_536),
+                Number("--seed", 1), profile);
             if (result.Mode is not ("direct" or "batcher") || string.IsNullOrWhiteSpace(result.Output) ||
-                result.Rate is < 1 or > 10_000 || result.Seconds is < 1 or > 300 || result.WarmupSeconds is < 0 or > 30 ||
+                !double.IsFinite(rate) || rate is <= 0 or > 10_000 || result.Seconds is < 1 or > 300 || result.WarmupSeconds is < 0 or > 30 ||
                 result.BatchSize is < 1 or > 65_536 || result.Concurrency is < 1 or > 256 ||
                 result.SubmissionSize is < 1 or > 65_536 || result.DownstreamBatchSize is < 1 or > 65_536 ||
                 result.DelayMilliseconds is < 0 or > 60_000 || result.PendingCapacity is < 1 or > 65_536 ||
-                (long)result.Rate * Math.Max(result.Seconds, result.WarmupSeconds) > 500_000 ||
-                (long)result.Rate * Math.Max(result.Seconds, result.WarmupSeconds) * result.SubmissionSize > 10_000_000)
+                Math.Ceiling(rate * Math.Max(result.Seconds, result.WarmupSeconds)) > 500_000)
             {
                 throw new ArgumentException("Invalid mode, output or numeric range. Use --help for limits.");
             }
@@ -344,13 +361,43 @@ internal static class MeasurePacedBatchFanout
         public Run(int submissions, Options options)
         {
             Options = options;
-            Requests = Enumerable.Range(0, submissions).Select(index => Enumerable.Range(index * options.SubmissionSize, options.SubmissionSize).ToArray()).ToArray();
+            _delays = new Random(options.Seed ^ 0x15B87E);
+            Query = ids => QueryAsync(this, ids);
+            var sizes = new Random(options.Seed);
+            var samples = options.Profile?.SubmissionSizes;
+            Requests = new int[submissions][];
+            var totalItems = 0;
+            for (var index = 0; index < submissions; index++)
+            {
+                var size = samples is null ? options.SubmissionSize : samples[sizes.Next(samples.Length)];
+                if (totalItems + size > 10_000_000)
+                {
+                    throw new ArgumentException("The phase exceeds 10,000,000 request items.");
+                }
+                Requests[index] = Enumerable.Range(totalItems, size).ToArray();
+                totalItems += size;
+            }
             Tasks = new Task[submissions];
             Scheduled = new long[submissions];
             Sent = new long[submissions];
             Completed = new long[submissions];
-            QueryCounts = new int[submissions * options.SubmissionSize];
-            HandlerCounts = new int[submissions * options.SubmissionSize];
+            QueryCounts = new int[totalItems];
+            HandlerCounts = new int[totalItems];
+            FirstHandleStarts = options.Mode == "batcher" ? new long[totalItems] : null;
+        }
+        private readonly Random _delays;
+        public Func<int[], Task<KeyValuePair<int, long>[]>> Query { get; }
+        public long[]? FirstHandleStarts { get; }
+        public int NextDelay()
+        {
+            if (Options.Profile is not { } profile)
+            {
+                return Options.DelayMilliseconds;
+            }
+            lock (_delays)
+            {
+                return profile.DownstreamDelaysMs[_delays.Next(profile.DownstreamDelaysMs.Length)];
+            }
         }
 
         public Options Options { get; }
@@ -382,28 +429,20 @@ internal static class MeasurePacedBatchFanout
         public async ValueTask HandleAsync(IReadOnlyList<RequestBatchEntry<int, long>> entries, CancellationToken cancellationToken = default)
         {
             var state = holder.Current;
-            var start = state.Handler.Start(entries.Count);
+            var start = state.Handler.Start(entries.Count, out _);
             try
             {
                 foreach (var entry in entries)
                 {
+                    state.FirstHandleStarts![entry.Request] = start;
                     if (Interlocked.Increment(ref state.HandlerCounts[entry.Request]) != 1)
                     {
                         throw new InvalidOperationException($"Duplicate Handler entry for item {entry.Request}.");
                     }
                 }
                 var ids = entries.Select(entry => entry.Request).Distinct().ToArray();
-                IEnumerable<KeyValuePair<int, long>> responses;
-                if (ids.Length <= state.Options.DownstreamBatchSize)
-                {
-                    responses = await QueryAsync(state, ids).ConfigureAwait(false);
-                }
-                else
-                {
-                    var tasks = ids.Chunk(state.Options.DownstreamBatchSize).Select(chunk => QueryAsync(state, chunk)).ToArray();
-                    var results = await Task.WhenAll(tasks).ConfigureAwait(false);
-                    responses = results.SelectMany(result => result);
-                }
+                var responses = await MockBatchHandler.ExecuteAsync(ids, state.Options.DownstreamBatchSize, state.Query)
+                    .ConfigureAwait(false);
                 var byId = responses.ToDictionary(result => result.Key, result => result.Value);
                 entries.SetResponses(request => byId[request]);
             }
@@ -425,11 +464,11 @@ internal static class MeasurePacedBatchFanout
         public long Items { get; private set; }
         public int MaximumSize => _sizes.Count == 0 ? 0 : _sizes.Keys.Last();
 
-        public long Start(int size)
+        public long Start(int size, out int activeCalls)
         {
             lock (_gate)
             {
-                Active++;
+                activeCalls = ++Active;
                 Peak = Math.Max(Peak, Active);
                 Items += size;
                 _sizes[size] = _sizes.GetValueOrDefault(size) + 1;

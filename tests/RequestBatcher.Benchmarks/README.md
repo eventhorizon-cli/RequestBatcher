@@ -102,7 +102,7 @@ These benchmarks run in process without Docker. Some use simulated asynchronous 
 
 | Source / filter class | Measures |
 | --- | --- |
-| [PackageComparisonBenchmarks](InMemory/PackageComparisonBenchmarks.cs) | Public typed/static-delegate response handlers using factory assignment, with 0 ms and 20 ms simulated downstream delay per handler batch: 256 single submissions, one explicit submission, or 128 singles plus eight groups of 16. Validates response values, explicit order, exactly-once handling, and dispatch bounds. The [package comparison runner](../../scripts/ComparePackagePerformance.cs) builds identical isolated .NET 10 workloads against two exact NuGet versions, reverses version order in round two, and records time/allocation per wave and allocation per request. |
+| [PackageComparisonBenchmarks](InMemory/PackageComparisonBenchmarks.cs) | Public typed/static-delegate response handlers using factory assignment, with 0 ms and 20 ms simulated downstream delay per handler batch: 256 single submissions, one explicit submission, or 128 singles plus eight groups of 16. Validates response values, explicit order, exactly-once handling, and dispatch bounds. The [package comparison runner](../../scripts/package-comparison/ComparePackagePerformance.cs) builds identical isolated .NET 10 workloads against two exact NuGet versions, reverses version order in round two, and records time/allocation per wave and allocation per request. |
 | [BatchCompletionBenchmarks](InMemory/BatchCompletionBenchmarks.cs) | Per-request TCS plus WhenAll versus shared batch completion. |
 | [RequestCompletionBenchmarks](InMemory/RequestCompletionBenchmarks.cs) | Internal pending-request success, failure and cancellation, without the full queue pipeline. |
 | [PendingRequestAllocationBenchmarks](InMemory/PendingRequestAllocationBenchmarks.cs) | One completed pending request, with and without a cancellable caller token. |
@@ -130,10 +130,12 @@ Container and data preparation are outside measurement. Their results are separa
 ## Paced explicit-submission probe
 
 For paced explicit submissions against the current public API, use
-[`MeasurePacedBatchFanout.cs`](../../scripts/MeasurePacedBatchFanout.cs). It is a bounded load probe rather than a
+[`MeasurePacedBatchFanout.cs`](../../scripts/mock-configuration/MeasurePacedBatchFanout.cs). It is a bounded load probe rather than a
 BenchmarkDotNet throughput loop: arrivals do not wait for earlier responses. See the
 [paced batch fan-out evaluation](../../docs/evaluations/paced-batch-fanout/README.md) for its direct bulk-query baseline,
 correctness checks, runtime, commands, and latency results.
+For a seeded comparison of candidate configurations with a customizable mock Handler, see the
+[Agent configuration experiment guide](../../scripts/mock-configuration/README.md).
 
 ## Isolated scheduling probe
 

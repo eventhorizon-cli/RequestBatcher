@@ -1,8 +1,8 @@
 #:property TargetFramework=net10.0
 #:property PublishAot=false
 #:property LangVersion=12.0
-#:project ../tests/RequestBatcher.Benchmarks/RequestBatcher.Benchmarks.csproj
-#:project Common/RequestBatcher.ScriptUtilities.csproj
+#:project ../../tests/RequestBatcher.Benchmarks/RequestBatcher.Benchmarks.csproj
+#:project ../Common/RequestBatcher.ScriptUtilities.csproj
 
 using System.Diagnostics;
 using System.Runtime.InteropServices;

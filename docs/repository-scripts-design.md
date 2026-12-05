@@ -4,8 +4,14 @@
 
 Repository automation uses file-based C# applications supported by the SDK pinned in `global.json`.
 Run scripts from the repository root with `dotnet run --file <script.cs> -- <arguments>`.
-Scripts use C# 12, base libraries, explicit runtime targets, and no separate scripting runtime or project file.
-This does not change library target frameworks or dependencies.
+Entry points use C# 12 and target .NET 10. The [scripts index](../scripts/README.md) groups them by workflow.
+Each workflow directory contains its guide, entry points and any local models or templates. Cross-workflow
+helpers live under `scripts/Common`.
+
+The [mock configuration runner](../scripts/mock-configuration/README.md) launches direct and batched cases through
+one measurement script. A seed reproduces the explicit submissions across candidates. Both paths share the
+application-specific Handler model. The runner checks the input fingerprint and completion counts before reporting
+latency and downstream calls saved. The example's workload and candidate settings can be replaced for each service.
 
 Scheduling evaluation entry points are `scripts/scheduling-evaluation/EvaluateScheduling.cs`, `EvaluateHttpScheduling.cs`, and `EvaluateArrivalScheduling.cs`.
 They preserve existing command-line flags, defaults, case sets, JSON output fields, temporary source isolation,

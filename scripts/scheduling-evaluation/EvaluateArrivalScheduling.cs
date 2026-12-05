@@ -265,10 +265,7 @@ internal static class EvaluateArrivalScheduling
                 continue;
             }
 
-            targetGroup.Add(new XElement(
-                "PackageReference",
-                new XAttribute("Include", include),
-                new XAttribute("Version", version)));
+            targetGroup.Add(new XElement(reference));
         }
 
         benchmarkProject.Save(benchmarkPath);
@@ -290,102 +287,51 @@ internal static class EvaluateArrivalScheduling
         );
         ReplaceOnce(
             loop,
+            "        var processing = _batchConsumer.ExecuteAsync(pendingRequests, cancellationToken);",
             """
-        TrackExecution();
-        var processing = _batchConsumer.ExecuteAsync(pendingRequests, cancellationToken);
-""",
-            """
-        TrackExecution();
-        if (EvaluationOffload)
-        {
-            _ = ProcessOffloadedBatchAsync(pendingRequests, cancellationToken);
-            return;
-        }
-
-        var processing = _batchConsumer.ExecuteAsync(pendingRequests, cancellationToken);
-"""
-        );
+        EvaluationExecutionStarted?.Invoke();
+        var processing = EvaluationOffload
+            ? new ValueTask(Task.Run(async () =>
+                await _batchConsumer.ExecuteAsync(pendingRequests, cancellationToken).ConfigureAwait(false)))
+            : _batchConsumer.ExecuteAsync(pendingRequests, cancellationToken);
+""");
         ReplaceOnce(
             loop,
-            "    private async Task ProcessBatchAsync(ValueTask processing)",
             """
-    private async Task ProcessOffloadedBatchAsync(
-        IReadOnlyList<PendingBatchRequest<TRequest>> pendingRequests,
-        CancellationToken cancellationToken)
-    {
-        try
+        if (processing.IsCompletedSuccessfully)
         {
-            await Task.Run(
-                async () => await _batchConsumer.ExecuteAsync(pendingRequests, cancellationToken)
-                    .ConfigureAwait(false)).ConfigureAwait(false);
-        }
-        catch (Exception exception)
+            _executionSlots.Release();
+""",
+            """
+        if (processing.IsCompletedSuccessfully)
         {
-            if (Interlocked.CompareExchange(ref _executionFailure, exception, null) is null)
-            {
-                _executionFailureCancellation.Cancel();
-            }
-
-        }
+            EvaluationExecutionFinished?.Invoke();
+            _executionSlots.Release();
+""");
+        ReplaceOnce(
+            loop,
+            """
         finally
         {
-            CompleteExecution();
             _executionSlots.Release();
         }
-    }
-
-    private async Task ProcessBatchAsync(ValueTask processing)
-"""
-        );
-        ReplaceOnce(
-            loop,
-            """
-            _inFlightCount++;
-        }
-    }
-
-    private void CompleteExecution()
 """,
             """
-            _inFlightCount++;
+        finally
+        {
+            EvaluationExecutionFinished?.Invoke();
+            _executionSlots.Release();
         }
-
-        EvaluationExecutionStarted?.Invoke();
-    }
-
-    private void CompleteExecution()
-"""
-        );
-        ReplaceOnce(
-            loop,
-            """
-        drained?.TrySetResult();
-    }
-
-    private static TaskCompletionSource CreateCompletedSource()
-""",
-            """
-        drained?.TrySetResult();
-        EvaluationExecutionFinished?.Invoke();
-    }
-
-    private static TaskCompletionSource CreateCompletedSource()
-"""
-        );
+""");
 
         var consumer = Path.Combine(scratch, "src/RequestBatcher/Scheduling/RequestBatchConsumer.cs");
         ReplaceOnce(
             consumer,
+            "            await handler(requests, cancellationToken).ConfigureAwait(false);",
             """
-            logger.BatchStarted(requestTypeName, requests.Length);
-            await handler(requests, cancellationToken).ConfigureAwait(false);
-""",
-            """
-            logger.BatchStarted(requestTypeName, requests.Length);
             BatchDispatchLoop<TRequest>.EvaluationBatchStarted?.Invoke(requests.Length);
             await handler(requests, cancellationToken).ConfigureAwait(false);
-"""
-        );
+""");
     }
 
     private static void ReplaceOnce(string path, string before, string after)

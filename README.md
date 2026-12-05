@@ -1080,6 +1080,9 @@ An Agent can use these inputs to propose initial `MaxConcurrency`, `BatchSize`, 
 settings, together with assumptions and measurements still needed. The proposal is not an optimum or a performance
 guarantee; adjust it with correctness and load tests in the target environment.
 
+To try candidates locally, give the Agent the [mock configuration guide and example prompt](scripts/mock-configuration/README.md).
+It includes a runnable direct-versus-batched comparison and a mock Handler you can adapt to your application's downstream calls.
+
 ### Partition Measurements: Single Submissions
 
 **These are single-machine tests with simulated downstream latency, for reference only. Repeat the measurements

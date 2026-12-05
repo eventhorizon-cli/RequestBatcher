@@ -23,9 +23,9 @@ a performance probe with an unresolved cancellation boundary, not a production
 implementation. The HTTP probe omits `UsePartitionKey`, so it exercises the current
 public unkeyed one-partition policy rather than a hidden partition override.
 
-`IoServer.cs` runs Kestrel in a separate process, bound to a temporary loopback port.
+[IoServer.cs](templates/IoServer.cs) runs Kestrel in a separate process, bound to a temporary loopback port.
 Each HTTP/1.1 request waits asynchronously for its configured service delay and echoes
-the number of logical items handled. `IoProgram.cs` uses a reused `HttpClient`, a warmed
+the number of logical items handled. [IoProgram.cs](templates/IoProgram.cs) uses a reused `HttpClient`, a warmed
 connection pool, and the real RequestBatcher coordinator and its configured BufferQueue dependency. It sends
 one HTTP request per handler batch and validates every response, each item's single
 handler visit, and the server's total call and item counts. No database is involved.

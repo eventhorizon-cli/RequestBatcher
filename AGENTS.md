@@ -19,7 +19,8 @@ You are an AI coding assistant for this repository.
   `scripts/Common`. Do not put script implementation or helper code in benchmark, test, or production projects.
   Scripts may reference the production API they exercise; benchmark workloads belong in the benchmark project.
 - Find script entry points and usage guidance in the [script index](scripts/README.md). Update the index when adding,
-  renaming, or changing script entry points.
+  renaming, or changing script entry points. Group scripts for the same workflow under `scripts/<workflow>/`
+  with a README linking its entry points, inputs, and outputs. Keep workflow-specific templates and mock models there.
 - Keep simple GitHub Actions release-tag parsing and package selection inline in the workflow YAML; do not add a
   standalone script solely for those steps.
 

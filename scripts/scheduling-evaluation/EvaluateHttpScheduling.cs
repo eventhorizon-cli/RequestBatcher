@@ -42,11 +42,11 @@ internal static class EvaluateHttpScheduling
             var scratch = environment["Scratch"]?.GetValue<string>()
                 ?? throw new InvalidOperationException("The scheduling preparation did not report a scratch directory.");
             var probeDirectory = Path.Combine(scratch, "Probe");
-            File.Copy(Path.Combine(repository, "scripts", "scheduling-evaluation", "IoProgram.cs"),
+            File.Copy(Path.Combine(scriptDirectory, "templates", "IoProgram.cs"),
                 Path.Combine(probeDirectory, "Program.cs"), overwrite: true);
             var serverDirectory = Path.Combine(scratch, "Server");
             Directory.CreateDirectory(serverDirectory);
-            File.Copy(Path.Combine(repository, "scripts", "scheduling-evaluation", "IoServer.cs"),
+            File.Copy(Path.Combine(scriptDirectory, "templates", "IoServer.cs"),
                 Path.Combine(serverDirectory, "Program.cs"), overwrite: true);
             await File.WriteAllTextAsync(Path.Combine(serverDirectory, "Server.csproj"),
                 """

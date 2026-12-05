@@ -262,6 +262,7 @@ many additional requests into the next batch. Evaluate this submission mode at y
 Before tuning, collect the existing system's per-instance typical and peak QPS, request-item counts, downstream RT and batch limits,
 and latency target; see [Preparing Inputs for an Agent](https://github.com/eventhorizon-cli/RequestBatcher#preparing-inputs-for-an-agent).
 These inputs support an initial configuration proposal, not a performance guarantee.
+For a runnable comparison using an editable mock Handler, see the [Agent's configuration experiment guide](https://github.com/eventhorizon-cli/RequestBatcher/blob/main/scripts/mock-configuration/README.md).
 
 ### Configuration Reference
 
