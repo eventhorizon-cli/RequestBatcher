@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using RequestBatcher.Diagnostics;
 using RequestBatcher.Diagnostics.Metrics;
+using RequestBatcher.Handlers;
 using RequestBatcher.PendingRequests;
 using RequestBatcher.Scheduling;
 
@@ -54,6 +55,36 @@ public sealed class BatchDispatchLoopTests : IAsyncLifetime
         consumer.Verify(
             candidate => candidate.ConsumeAsync(It.IsAny<CancellationToken>()),
             Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task RunAsync_CurrentBatchReadFails_ReleasesSlotAndPropagatesFailure()
+    {
+        var failure = new InvalidOperationException("Cannot read the current batch.");
+        var enumerator = new Mock<IAsyncEnumerator<IReadOnlyList<PendingBatchRequest<int>>>>(MockBehavior.Strict);
+        enumerator.Setup(reader => reader.MoveNextAsync()).Returns(new ValueTask<bool>(true));
+        enumerator.SetupGet(reader => reader.Current).Throws(failure);
+        enumerator.Setup(reader => reader.DisposeAsync()).Returns(ValueTask.CompletedTask);
+        var sequence = CreateSequence(enumerator);
+        var consumer = CreateConsumer(_ => sequence.Sequence.Object);
+        var handler = new Mock<RequestBatchHandler<int>>(MockBehavior.Strict);
+        using var limiter = CreateFixedLimiter(1);
+        var loop = new BatchDispatchLoop<int>(
+            handler.Object, limiter, NullLogger.Instance, new RequestBatcherMetadata("Int32"), _metrics);
+
+        try
+        {
+            var actual = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => loop.RunAsync(consumer.Object, CancellationToken.None));
+            Assert.Same(failure, actual);
+            handler.VerifyNoOtherCalls();
+            enumerator.Verify(reader => reader.DisposeAsync(), Times.Once);
+        }
+        finally
+        {
+            // Draining the single-slot limiter would block if dispatch leaked its claimed slot.
+            await loop.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        }
     }
 
     [Fact]

@@ -232,6 +232,69 @@ public sealed class ReloadableConcurrencyTests
     }
 
     [Fact]
+    public void Constructor_InitialOptionsReadFails_DisposesReloadSubscription()
+    {
+        var startupOptions = new RequestBatchOptions<int> { MaxConcurrency = 2 };
+        var metadata = new RequestBatcherMetadata<int>();
+        var expected = new InvalidOperationException("Initial options failed.");
+        var options = new Mock<IOptionsMonitor<RequestBatchReloadableOptions>>(MockBehavior.Strict);
+        options
+            .Setup(monitor => monitor.Get(metadata.BatcherId))
+            .Throws(expected);
+        var subscription = new Mock<IDisposable>(MockBehavior.Strict);
+        subscription.Setup(value => value.Dispose());
+        options
+            .Setup(monitor => monitor.OnChange(It.IsAny<Action<RequestBatchReloadableOptions, string?>>()))
+            .Returns(subscription.Object);
+
+        var actual = Assert.Throws<InvalidOperationException>(() =>
+            new ReloadableDispatchConcurrencyLimiter<int>(
+                startupOptions,
+                metadata,
+                options.Object,
+                NullLogger<ReloadableDispatchConcurrencyLimiter<int>>.Instance));
+
+        Assert.Same(expected, actual);
+        options.Verify(monitor => monitor.Get(metadata.BatcherId), Times.Once);
+        options.Verify(monitor => monitor.OnChange(
+            It.IsAny<Action<RequestBatchReloadableOptions, string?>>()), Times.Once);
+        subscription.Verify(value => value.Dispose(), Times.Once);
+    }
+
+    [Fact]
+    public async Task WaitForDrainAsync_MultiplePermitsActive_CompletesAfterFinalRelease()
+    {
+        var startupOptions = new RequestBatchOptions<int> { MaxConcurrency = 2 };
+        var metadata = new RequestBatcherMetadata<int>();
+        var options = new Mock<IOptionsMonitor<RequestBatchReloadableOptions>>(MockBehavior.Strict);
+        options
+            .Setup(monitor => monitor.Get(metadata.BatcherId))
+            .Returns(new RequestBatchReloadableOptions { MaxConcurrency = 2 });
+        options
+            .Setup(monitor => monitor.OnChange(It.IsAny<Action<RequestBatchReloadableOptions, string?>>()))
+            .Returns((IDisposable?)null);
+
+        using var limiter = new ReloadableDispatchConcurrencyLimiter<int>(
+            startupOptions,
+            metadata,
+            options.Object,
+            NullLogger<ReloadableDispatchConcurrencyLimiter<int>>.Instance);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await limiter.WaitAsync(timeout.Token);
+        await limiter.AcquireAsync(timeout.Token);
+        await limiter.WaitAsync(timeout.Token);
+        await limiter.AcquireAsync(timeout.Token);
+        var drained = limiter.WaitForDrainAsync();
+
+        Assert.False(drained.IsCompleted);
+        limiter.Release();
+        Assert.False(drained.IsCompleted);
+        limiter.Release();
+        await drained.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task WaitAsync_AfterCancellation_AllowsAnotherWait()
     {
         using var configuration = new TestConfiguration("batcher", "MaxConcurrency", "1");
