@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using Moq;
 
 namespace RequestBatcher.Tests;
@@ -456,13 +455,15 @@ public sealed class RequestResponseBatcherTests
     }
 
     [Fact]
-    public void AddRequestBatcher_DuplicateResponseRegistration_DoesNotChangeExistingBatcher()
+    public async Task AddRequestBatcher_DuplicateResponseRegistration_DoesNotChangeExistingBatcher()
     {
+        var handledBatchSizes = new ConcurrentQueue<int>();
         var services = new ServiceCollection();
         AddResponseHandler<int, string>(
             services,
             (entries, _) =>
             {
+                handledBatchSizes.Enqueue(entries.Count);
                 entries.SetResponses(static request => request.ToString());
                 return ValueTask.CompletedTask;
             },
@@ -489,14 +490,12 @@ public sealed class RequestResponseBatcherTests
         Assert.Equal(0, duplicateConfigureCallCount);
         Assert.Equal(descriptorCount, services.Count);
 
-        using var provider = services.BuildServiceProvider(
+        await using var provider = services.BuildServiceProvider(
             new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
-        var options = provider.GetRequiredService<IOptions<RequestBatchOptions<int>>>().Value;
-
-        Assert.Equal(32, options.BatchSize);
-        Assert.Equal(4, options.MaxConcurrency);
-        Assert.Equal(512, options.MaxPendingRequests);
-        Assert.Equal(RequestBatchFullMode.Fail, options.FullMode);
+        var batcher = provider.GetRequiredService<IRequestBatcher<int, string>>();
+        var actual = await batcher.ExecuteAsync(Enumerable.Range(0, 33)).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(Enumerable.Range(0, 33).Select(static value => value.ToString()), actual);
+        Assert.Equal([1, 32], handledBatchSizes.Order());
     }
 
     [Fact]
@@ -523,14 +522,16 @@ public sealed class RequestResponseBatcherTests
     }
 
     [Fact]
-    public void AddRequestBatcher_ResponseConfigure_RegistersPublicOptionsAndInvokesCallbackOnce()
+    public async Task AddRequestBatcher_ResponseConfigure_InvokesCallbackOnceAndAppliesBatchSize()
     {
         var configureCallCount = 0;
+        var handledBatchSizes = new ConcurrentQueue<int>();
         var services = new ServiceCollection();
         AddResponseHandler<int, string>(
             services,
             (entries, _) =>
             {
+                handledBatchSizes.Enqueue(entries.Count);
                 entries.SetResponses(static request => request.ToString());
                 return ValueTask.CompletedTask;
             },
@@ -544,15 +545,14 @@ public sealed class RequestResponseBatcherTests
                 options.FullMode = RequestBatchFullMode.Fail;
             });
 
-        using var provider = services.BuildServiceProvider(
+        await using var provider = services.BuildServiceProvider(
             new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
-        var options = provider.GetRequiredService<IOptions<RequestBatchOptions<int>>>().Value;
+        var batcher = provider.GetRequiredService<IRequestBatcher<int, string>>();
 
         Assert.Equal(1, configureCallCount);
-        Assert.Equal(32, options.BatchSize);
-        Assert.Equal(4, options.MaxConcurrency);
-        Assert.Equal(512, options.MaxPendingRequests);
-        Assert.Equal(RequestBatchFullMode.Fail, options.FullMode);
+        var actual = await batcher.ExecuteAsync(Enumerable.Range(0, 33)).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(Enumerable.Range(0, 33).Select(static value => value.ToString()), actual);
+        Assert.Equal([1, 32], handledBatchSizes.Order());
     }
 
     [Fact]

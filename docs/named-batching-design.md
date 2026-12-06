@@ -29,7 +29,7 @@ partition keys still provide no handler ordering or serialization guarantee.
 
 All pipelines use the application's shared `IBufferQueue`. Every pipeline,
 including the unnamed default, registers a unique GUID-suffixed topic name through
-the same helper. The batcher configuration generates and owns the name, which is
+the same helper. The batcher metadata generates and owns the name, which is
 passed to queue registration and used by the coordinator for both producer and
 consumer creation. Queue isolation does not rely on BufferQueue's item-type
 scoping. Topics and queue APIs remain internal.
@@ -41,19 +41,16 @@ handler batch. Response pipelines project original request options to response
 items and use a private key for their adapter and coordinator so those internal
 registrations cannot collide with user pipeline keys.
 
-Each original request options snapshot is available through named options:
-`IOptionsMonitor<RequestBatchOptions<TRequest>>.Get(batcherName)` (and scoped
-`IOptionsSnapshot<RequestBatchOptions<TRequest>>.Get(batcherName)`). Named registrations
-do not configure the unnamed default options. Configuration runs once during
-registration. Topology and coordinator configuration use the same validated
-snapshot. No nested service
-provider or production dependency is introduced.
+Configuration runs once during registration. Topology and coordinator use the same validated startup
+settings, registered under the batcher's service key. The reloadable section is monitored separately.
 
 ## Compatibility and Lifecycle
 
 The named overloads use .NET keyed service registration internally.
 The API is additive and supports both declared target frameworks. Existing
-unkeyed registration, resolution, and options retain their contract. Disposing
+unkeyed batcher registration and resolution retain their contract. Registration no longer configures
+`IOptionsMonitor<RequestBatchOptions<TRequest>>` or `IOptionsSnapshot<RequestBatchOptions<TRequest>>`.
+Disposing
 one coordinator stops its admission and drains its accepted requests without
 stopping other pipelines. The application container owns all pipelines and
 shared queue resources and must be disposed asynchronously.

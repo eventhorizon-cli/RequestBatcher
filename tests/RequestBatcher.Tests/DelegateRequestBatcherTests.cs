@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 
 namespace RequestBatcher.Tests;
 
@@ -43,7 +42,7 @@ public sealed class DelegateRequestBatcherTests
     }
 
     [Fact]
-    public async Task AddDelegateRequestBatcher_NamedResponse_ResolvesKeyedBatcherAndOptions()
+    public async Task AddDelegateRequestBatcher_NamedResponse_ResolvesKeyedBatcher()
     {
         var services = new ServiceCollection();
         services.AddDelegateRequestBatcher<int, decimal?>(
@@ -62,9 +61,6 @@ public sealed class DelegateRequestBatcherTests
                 entries.SetResponses(static request => request == 101 ? 17.90m : null));
 
         Assert.Equal([17.90m, null, 17.90m], actual);
-        Assert.Equal(
-            3,
-            provider.GetRequiredService<IOptionsMonitor<RequestBatchOptions<int>>>().Get("price").BatchSize);
     }
 
     [Fact]

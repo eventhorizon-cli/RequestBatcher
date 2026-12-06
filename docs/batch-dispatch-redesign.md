@@ -12,7 +12,8 @@ handler concurrency is controlled independently by a global execution window.
 
 - Bound handler-batch concurrency by `MaxConcurrency` without creating the
   same number of BufferQueue partitions.
-- Do not pull a BufferQueue batch when no handler execution slot is available.
+- Begin a pull only when a handler execution slot is available. A concurrent limit decrease can leave one pulled
+  snapshot waiting for a slot.
 - Do not add an application-owned handoff queue between BufferQueue and handler
   execution.
 - Permit work from any readable partition to use any free execution slot.
@@ -45,8 +46,9 @@ Handler execution independently.
 ![Partition ownership and Handler concurrency](diagrams/partition-handler-decoupling.svg)
 
 Solid arrows show request flow; dashed arrows show execution-slot control. `P` is the queue partition count and
-`H = MaxConcurrency` is the maximum number of active Handler batches. The loop acquires a slot before pulling;
-each completed batch returns its slot independently. The diagram omits cancellation and shutdown paths.
+`H = MaxConcurrency` is the maximum number of active Handler batches. The diagram shows fixed concurrency, where the
+loop acquires a slot before pulling. Each completed batch returns its slot independently. It omits cancellation and
+shutdown paths.
 
 At service registration, RequestBatcher resolves a fixed partition count:
 
@@ -87,8 +89,9 @@ H = MaxConcurrency
 
 Without a partition key, single requests and explicit submissions use one queue
 partition so adjacent queued items are not split solely for round-robin routing.
-That partition can supply multiple concurrently executing handler batches, up to
-`MaxConcurrency`. There is no collection window or requirement to fill a batch.
+That partition can supply multiple concurrently executing handler batches. After a decrease in `MaxConcurrency`,
+already claimed batches finish and new batches wait until the active count falls below the new limit.
+There is no collection window or requirement to fill a batch.
 With a numeric or string partition key, equal keys route consistently through
 the configured partition topology; separate batches for a key may execute
 concurrently. A partition count greater than one is only available together
@@ -147,7 +150,7 @@ consumer failures, capacity handoff, routing, and shutdown on both target framew
 
 ## BatchDispatchLoop
 
-`BatchDispatchLoop` is the queue-facing scheduling loop. A semaphore with `H`
+`BatchDispatchLoop` is the queue-facing scheduling loop. With fixed concurrency, a semaphore with `H`
 permits both bounds execution and accounts for batches that have not finished cleanup.
 
 1. Wait for one execution permit.
@@ -158,6 +161,10 @@ permits both bounds execution and accounts for batches that have not finished cl
    step 1 when it completes or reaches its first incomplete asynchronous wait.
 5. The execution task completes each request from the handler outcome and
    releases its permit in `finally`, after completion and failure handling.
+
+For reloadable concurrency, the loop checks capacity before advancing the enumerator and acquires a slot after the
+pull. A decrease during the pull can leave one auto-committed snapshot waiting for a slot. The dispatch concurrency limiter owns
+the options subscription, current limit, active slots and wakeup. See the [reloadable options design](reloadable-options-design.md).
 
 When `RequestBatchConsumer.ExecuteAsync` returns a synchronously completed
 `ValueTask`, the dispatch loop completes the execution inline and releases the
@@ -175,15 +182,15 @@ The dispatch loop does not offload each handler to the ThreadPool.
 
 After stopping admission and waiting for accepted requests to finish, the
 coordinator cancels and awaits `RunAsync` before disposing the dispatch loop.
-`BatchDispatchLoop.DisposeAsync` then acquires all `H` permits without a
+`BatchDispatchLoop.DisposeAsync` in the fixed path then acquires all `H` permits without a
 cancellation token and disposes the semaphore and failure cancellation source.
 No new batch can acquire a permit once the loop has exited, so obtaining every
 permit proves that all started executions have finished using those resources.
 Disposal retains the permits until the semaphore is disposed. The coordinator's
 public disposal operation already serializes concurrent and repeated calls and
 disposes its dispatcher exactly once. The internal dispatcher therefore needs
-no disposal lock or cached disposal task. There is no separate `DrainAsync`,
-in-flight counter, or per-batch completion source.
+no disposal lock or cached disposal task. The reloadable gate instead waits for its active slot count to reach zero
+after the loop exits.
 
 The linked dispatch token is created once per `RunAsync`, combining the owner's
 stop token with infrastructure-failure cancellation. It wakes a loop waiting
@@ -290,10 +297,10 @@ and mixed-submission paths for small and large groups. Timing and allocation
 results must both be reported; primitive wins alone do not establish an
 end-to-end throughput gain.
 
-The permit is acquired before advancing the BufferQueue enumerator. With all
-handler slots occupied, the loop does not consume more work. The bounded
+With all handler slots occupied, the loop waits before requesting another batch. The bounded
 BufferQueue then holds up to `MaxPendingRequests` queued requests and applies
-the configured wait/fail admission behavior directly.
+the configured wait/fail admission behavior directly. A pull already in progress when the limit decreases can return
+one snapshot that waits outside the queue.
 
 ## Background Execution Context
 
@@ -373,7 +380,8 @@ The implementation must add or adjust deterministic tests for:
 - unkeyed requests forming one preloaded batch across multiple execution slots;
 - multiple batches from the single unkeyed partition executing concurrently;
 - request/response registration preserving the same partition policy;
-- no additional pull while all execution slots are occupied;
+- waiting before a pull when all slots are occupied, and holding at most one pulled snapshot if the limit decreases
+  during a pull;
 - a slow batch not blocking a later batch that can use a different free slot;
 - queue backpressure while every execution slot is occupied;
 - handler failure, enumeration failure, cancellation, and stop/drain behavior;
@@ -385,8 +393,8 @@ The implementation must add or adjust deterministic tests for:
 - indexed batch selection failures and exactly-once completion of the started prefix;
 - removal of ordering guarantees from the public contract and tests.
 
-Public APIs, framework targets, capacity limits, cancellation boundaries, and
-in-process durability are unchanged. Validation compares the same synchronous
+Framework targets, capacity limits, cancellation boundaries, and in-process durability remain as described above.
+Validation compares the same synchronous
 single/explicit submission workloads before and after the change, plus the
 existing 4,096-request dispatch-capacity matrix with synchronous and 20 ms
 handlers. Response stress tests cover concurrent single, explicit, and mixed

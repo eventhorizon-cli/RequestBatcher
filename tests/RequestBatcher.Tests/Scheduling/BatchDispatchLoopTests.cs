@@ -27,9 +27,10 @@ public sealed class BatchDispatchLoopTests : IAsyncLifetime
             Interlocked.Increment(ref consumeCount) == 1
                 ? firstSequence.Sequence.Object
                 : secondSequence.Sequence.Object);
+        using var concurrencyLimiter = CreateFixedLimiter(1);
         await using var subject = new BatchDispatchLoop<int>(
             (_, _) => ValueTask.CompletedTask,
-            1,
+            concurrencyLimiter,
             NullLogger.Instance,
             new RequestBatcherMetadata("Int32"),
             _metrics);
@@ -77,6 +78,7 @@ public sealed class BatchDispatchLoopTests : IAsyncLifetime
                 thirdBatchPullRequested,
                 cancellationToken));
         using var cancellation = new CancellationTokenSource();
+        using var concurrencyLimiter = CreateFixedLimiter(2);
         var subject = new BatchDispatchLoop<int>(
             async (batchRequests, _) =>
             {
@@ -92,7 +94,7 @@ public sealed class BatchDispatchLoopTests : IAsyncLifetime
                         break;
                 }
             },
-            2,
+            concurrencyLimiter,
             NullLogger.Instance,
             new RequestBatcherMetadata("Int32"),
             _metrics);
@@ -162,13 +164,14 @@ public sealed class BatchDispatchLoopTests : IAsyncLifetime
         var sequence = CreateSingleItemSequence(request);
         var consumer = CreateConsumer(_ => sequence.Sequence.Object);
         using var cancellation = new CancellationTokenSource();
+        using var concurrencyLimiter = CreateFixedLimiter(2);
         var subject = new BatchDispatchLoop<int>(
             async (_, _) =>
             {
                 handlerStarted.SetResult();
                 await releaseHandler.Task;
             },
-            2,
+            concurrencyLimiter,
             NullLogger.Instance,
             new RequestBatcherMetadata("Int32"),
             _metrics);
@@ -238,6 +241,7 @@ public sealed class BatchDispatchLoopTests : IAsyncLifetime
                 secondBatchPullRequested,
                 cancellationToken));
         using var cancellation = new CancellationTokenSource();
+        using var concurrencyLimiter = CreateFixedLimiter(2);
         var subject = new BatchDispatchLoop<int>(
             async (requests, handlerCancellationToken) =>
             {
@@ -254,7 +258,7 @@ public sealed class BatchDispatchLoopTests : IAsyncLifetime
                         break;
                 }
             },
-            2,
+            concurrencyLimiter,
             NullLogger.Instance,
             new RequestBatcherMetadata("Int32"),
             _metrics);
@@ -318,6 +322,7 @@ public sealed class BatchDispatchLoopTests : IAsyncLifetime
                 secondBatchPullRequested,
                 cancellationToken));
         using var cancellation = new CancellationTokenSource();
+        using var concurrencyLimiter = CreateFixedLimiter(1);
         await using var subject = new BatchDispatchLoop<int>(
             async (requests, _) =>
             {
@@ -327,7 +332,7 @@ public sealed class BatchDispatchLoopTests : IAsyncLifetime
                     await releaseFirstHandler.Task;
                 }
             },
-            1,
+            concurrencyLimiter,
             NullLogger.Instance,
             new RequestBatcherMetadata("Int32"),
             _metrics);
@@ -375,6 +380,7 @@ public sealed class BatchDispatchLoopTests : IAsyncLifetime
                 thirdBatchPullRequested,
                 cancellationToken));
         using var cancellation = new CancellationTokenSource();
+        using var concurrencyLimiter = CreateFixedLimiter(2);
         await using var subject = new BatchDispatchLoop<int>(
             async (requests, _) =>
             {
@@ -393,7 +399,7 @@ public sealed class BatchDispatchLoopTests : IAsyncLifetime
                         break;
                 }
             },
-            2,
+            concurrencyLimiter,
             NullLogger.Instance,
             new RequestBatcherMetadata("Int32"),
             _metrics);
@@ -439,6 +445,12 @@ public sealed class BatchDispatchLoopTests : IAsyncLifetime
             .Returns(consume);
         return consumer;
     }
+
+    private static DispatchConcurrencyLimiter<int> CreateFixedLimiter(int maxConcurrency) =>
+        new(new RequestBatchOptions<int>
+        {
+            MaxConcurrency = maxConcurrency,
+        });
 
     private static async IAsyncEnumerable<IReadOnlyList<PendingBatchRequest<int>>> YieldTwoBatches(
         PendingBatchRequest<int>[] firstBatch,

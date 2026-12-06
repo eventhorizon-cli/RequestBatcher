@@ -47,4 +47,36 @@ dotnet run --no-cache --configuration Release --file scripts/mock-configuration/
   --seconds 20 --warmup-seconds 3 --output /tmp/paced-fanout/custom.json
 ```
 
-Use `--mode direct` with a separate output file, such as `--output /tmp/paced-fanout/direct.json`, for the corresponding baseline. Direct mode has no shared concurrency or admission limit. The JSON contains runtime, configuration and latency summaries. The companion `.samples.csv` records scheduled, actual and completion times per submission. Each phase supports up to 500,000 submissions and 10,000,000 items and has 120 seconds beyond the arrival window to drain. See the [paced fan-out evaluation](../../docs/evaluations/paced-batch-fanout/README.md) for earlier measurements with fixed delays.
+Use `--mode direct` with a separate output file, such as `--output /tmp/paced-fanout/direct.json`, for the corresponding baseline. Direct mode has no shared concurrency or admission limit. The JSON contains runtime, configuration and latency summaries. The companion `.samples.csv` records scheduled, actual and completion times per submission. A run supports up to 500,000 submissions and 10,000,000 items, with a 120-second drain timeout after its arrival window. See the [paced fan-out evaluation](../../docs/evaluations/paced-batch-fanout/README.md) for earlier measurements with fixed delays.
+
+## Measure live concurrency reload
+
+Run the reload probe twice to compare uniform arrivals with periodic bursts. Each run uses one registered Batcher instance while `MaxConcurrency` changes through `2,8,2`; the uniform run omits `--profile`, and the burst run uses a profile with a periodic burst window. Each case sustains its selected arrival schedule across the whole reload sequence. Reload mode has no warmup; it defaults to zero and rejects a nonzero `--warmup-seconds` value.
+
+```bash
+dotnet run --no-cache --configuration Release --file scripts/mock-configuration/MeasurePacedBatchFanout.cs -- \
+  --mode batcher --reload-phases 2,8,2 --phase-seconds 4 --rate 500 \
+  --batch-size 120 \
+  --concurrency 2 --downstream-batch-size 30 --pending-capacity 65536 \
+  --output /tmp/paced-fanout/reload-uniform-2-8-2.json
+```
+
+Run a separate periodic-burst case:
+
+```bash
+dotnet run --no-cache --configuration Release --file scripts/mock-configuration/MeasurePacedBatchFanout.cs -- \
+  --mode batcher --reload-phases 2,8,2 --phase-seconds 4 --rate 500 \
+  --profile scripts/mock-configuration/example.json --batch-size 120 \
+  --concurrency 2 --downstream-batch-size 30 --pending-capacity 65536 \
+  --output /tmp/paced-fanout/reload-burst-2-8-2.json
+```
+
+The run changes the same in-memory configuration section used by the batcher's reload binding. Phase boundaries and the reported adoption times come from the coordinator's structured `MaxConcurrencyChanged` log event, including its `PreviousLimit` and `NewLimit` fields; a configuration write alone does not mark a phase as adopted. The event is emitted after the limiter update, so a Handler may start at the new limit just before the logged boundary. Calls around the boundary can therefore overlap phases, and a phase peak can include work from either side of the transition. During a decrease, already claimed batches continue to run and can keep the peak above the new limit until they finish. The runner fails if the expected transitions are not observed. The report has per-phase Execute P95, submission-to-first-Handler wait P95, Handler batch-size histograms and counts/peak concurrency, downstream call counts/peak concurrency, and a validation result. Validation checks each response value and submission order, exactly-once item handling, response completion, and zero active Handler/downstream work after drain. The `.samples.csv` sidecar records each submission's adopted phase and timing.
+
+Every adjacent value in `--reload-phases` must differ because identical values produce no reload event. A sequence such as `2,2,8` is rejected before the workload begins; `2,8,2` is valid.
+
+`--rate` is the nominal submissions per second in either case. In the burst case, the profile compresses submissions from each period into its active window. Use empirical submission sizes, downstream delays, burst period and active window to match the service. Both runs use one partition and unique request IDs; downstream calls use `Task.Delay`, so measurements describe this mock workload rather than a real dependency.
+
+For a comparison that changes only the arrival schedule, copy the burst profile and set both `burstPeriodMs` and
+`burstActiveMs` to zero for the uniform run. Keep the submission-size samples, downstream-delay samples, seed and
+other options the same.

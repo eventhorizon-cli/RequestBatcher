@@ -4,10 +4,11 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using BufferQueue;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using Moq;
+using RequestBatcher.Diagnostics;
 using RequestBatcher.Diagnostics.Metrics;
 using RequestBatcher.PendingRequests;
+using RequestBatcher.Scheduling;
 
 namespace RequestBatcher.Tests.Scheduling;
 
@@ -16,7 +17,11 @@ public sealed class ConsumerFailureTests
     [Fact]
     public async Task DisposeAsync_ConsumerFailsSynchronously_IsolatesStartupContextAndReportsFailure()
     {
-        var configuration = new RequestBatcherConfiguration<int>();
+        var startupOptions = new RequestBatchOptions<int>
+        {
+            MaxConcurrency = 1,
+        };
+        var metadata = new RequestBatcherMetadata<int>();
         using var activity = new Activity("initializing-request").Start();
         var ambient = new AsyncLocal<string?> { Value = "initializing-request" };
         var expected = new TestConsumerException();
@@ -33,20 +38,22 @@ public sealed class ConsumerFailureTests
             .Throws(expected);
         var bufferQueue = new Mock<IBufferQueue>(MockBehavior.Strict);
         bufferQueue.Setup(candidate => candidate.GetProducer<PendingBatchRequest<int>>(
-                configuration.TopicName))
+                metadata.BatcherId))
             .Returns(producer.Object);
         bufferQueue.Setup(candidate => candidate.CreatePullConsumer<PendingBatchRequest<int>>(
                 It.IsAny<BufferPullConsumerOptions>()))
             .Returns(consumer.Object);
 
         await using var metrics = new RequestBatcherMetrics([new(128)]);
+        using var concurrencyLimiter = new DispatchConcurrencyLimiter<int>(startupOptions);
         var coordinator = new RequestBatchCoordinator<int>(
             bufferQueue.Object,
-            (_, _) => ValueTask.CompletedTask,
-            Options.Create(new RequestBatchOptions<int>()),
-            NullLogger<RequestBatchCoordinator<int>>.Instance,
             metrics,
-            configuration);
+            NullLogger<RequestBatchCoordinator<int>>.Instance,
+            startupOptions,
+            metadata,
+            (_, _) => ValueTask.CompletedTask,
+            concurrencyLimiter);
 
         Assert.Same(activity, Activity.Current);
         Assert.Equal("initializing-request", ambient.Value);
@@ -65,35 +72,41 @@ public sealed class ConsumerFailureTests
     [Fact]
     public async Task DisposeAsync_ConsumerBatchListFails_ReportsFailureOnRepeatedCalls()
     {
-        var configuration = new RequestBatcherConfiguration<int>();
+        var startupOptions = new RequestBatchOptions<int>
+        {
+            MaxConcurrency = 64,
+        };
+        var metadata = new RequestBatcherMetadata<int>();
         var expected = new TestConsumerException();
         var submitted = new TaskCompletionSource<PendingBatchRequest<int>>(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        var producer = new TestProducer(configuration.TopicName, submitted);
-        var consumer = new TestConsumer(configuration.TopicName, submitted.Task, expected);
+        var producer = new TestProducer(metadata.BatcherId, submitted);
+        var consumer = new TestConsumer(metadata.BatcherId, submitted.Task, expected);
 
         var bufferQueue = new Mock<IBufferQueue>(MockBehavior.Strict);
         bufferQueue
             .Setup(candidate => candidate.GetProducer<PendingBatchRequest<int>>(
-                configuration.TopicName))
+                metadata.BatcherId))
             .Returns(producer);
         bufferQueue
             .Setup(candidate => candidate.CreatePullConsumer<PendingBatchRequest<int>>(
                 It.Is<BufferPullConsumerOptions>(options =>
-                    options.TopicName == configuration.TopicName &&
+                    options.TopicName == metadata.BatcherId &&
                     options.GroupName == RequestBatchCoordinator<int>.ConsumerGroupName &&
                     options.BatchSize == 128 &&
                     options.AutoCommit)))
             .Returns(consumer);
 
         await using var metrics = new RequestBatcherMetrics([new(128)]);
+        using var concurrencyLimiter = new DispatchConcurrencyLimiter<int>(startupOptions);
         var coordinator = new RequestBatchCoordinator<int>(
             bufferQueue.Object,
-            (_, _) => ValueTask.CompletedTask,
-            Options.Create(new RequestBatchOptions<int> { MaxConcurrency = 64 }),
-            NullLogger<RequestBatchCoordinator<int>>.Instance,
             metrics,
-            configuration);
+            NullLogger<RequestBatchCoordinator<int>>.Instance,
+            startupOptions,
+            metadata,
+            (_, _) => ValueTask.CompletedTask,
+            concurrencyLimiter);
 
         var processing = coordinator.ExecuteAsync(42);
 
@@ -115,7 +128,11 @@ public sealed class ConsumerFailureTests
     [InlineData(true)]
     public async Task ExecuteAsync_ConsumerFails_IsolatesFailureContext(bool alreadySuppressed)
     {
-        var configuration = new RequestBatcherConfiguration<int>();
+        var startupOptions = new RequestBatchOptions<int>
+        {
+            MaxConcurrency = 1,
+        };
+        var metadata = new RequestBatcherMetadata<int>();
         using var activity = new Activity("initializing-request").Start();
         var ambient = new AsyncLocal<string?> { Value = "initializing-request" };
         var expected = new TestConsumerException();
@@ -159,7 +176,7 @@ public sealed class ConsumerFailureTests
         var bufferQueue = new Mock<IBufferQueue>(MockBehavior.Strict);
         bufferQueue
             .Setup(candidate => candidate.GetProducer<PendingBatchRequest<int>>(
-                configuration.TopicName))
+                metadata.BatcherId))
             .Returns(producer.Object);
         bufferQueue
             .Setup(candidate => candidate.CreatePullConsumer<PendingBatchRequest<int>>(
@@ -167,16 +184,18 @@ public sealed class ConsumerFailureTests
             .Returns(consumer.Object);
 
         await using var metrics = new RequestBatcherMetrics([new(128)]);
+        using var concurrencyLimiter = new DispatchConcurrencyLimiter<int>(startupOptions);
         RequestBatchCoordinator<int> coordinator;
         using (alreadySuppressed ? ExecutionContext.SuppressFlow() : default)
         {
             coordinator = new RequestBatchCoordinator<int>(
                 bufferQueue.Object,
-                (_, _) => ValueTask.CompletedTask,
-                Options.Create(new RequestBatchOptions<int>()),
-                NullLogger<RequestBatchCoordinator<int>>.Instance,
                 metrics,
-                configuration);
+                NullLogger<RequestBatchCoordinator<int>>.Instance,
+                startupOptions,
+                metadata,
+                (_, _) => ValueTask.CompletedTask,
+                concurrencyLimiter);
 
             Assert.Equal(alreadySuppressed, ExecutionContext.IsFlowSuppressed());
             Assert.Same(activity, Activity.Current);
@@ -217,7 +236,11 @@ public sealed class ConsumerFailureTests
     [Fact]
     public async Task ExecuteAsync_ConsumerFailsBeforeDispatch_FailsQueuedRequestsAndRejectsLaterSubmissions()
     {
-        var configuration = new RequestBatcherConfiguration<int>();
+        var startupOptions = new RequestBatchOptions<int>
+        {
+            MaxConcurrency = 1,
+        };
+        var metadata = new RequestBatcherMetadata<int>();
         var expected = new TestConsumerException();
         var allSubmitted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -248,29 +271,31 @@ public sealed class ConsumerFailureTests
         var bufferQueue = new Mock<IBufferQueue>(MockBehavior.Strict);
         bufferQueue
             .Setup(candidate => candidate.GetProducer<PendingBatchRequest<int>>(
-                configuration.TopicName))
+                metadata.BatcherId))
             .Returns(producer.Object);
         bufferQueue
             .Setup(candidate => candidate.CreatePullConsumer<PendingBatchRequest<int>>(
                 It.Is<BufferPullConsumerOptions>(options =>
-                    options.TopicName == configuration.TopicName &&
+                    options.TopicName == metadata.BatcherId &&
                     options.GroupName == RequestBatchCoordinator<int>.ConsumerGroupName &&
                     options.BatchSize == 128 &&
                     options.AutoCommit)))
             .Returns(consumer.Object);
 
         await using var metrics = new RequestBatcherMetrics([new(128)]);
+        using var concurrencyLimiter = new DispatchConcurrencyLimiter<int>(startupOptions);
         var coordinator = new RequestBatchCoordinator<int>(
             bufferQueue.Object,
+            metrics,
+            NullLogger<RequestBatchCoordinator<int>>.Instance,
+            startupOptions,
+            metadata,
             (_, _) =>
             {
                 Interlocked.Increment(ref handlerInvocationCount);
                 return ValueTask.CompletedTask;
             },
-            Options.Create(new RequestBatchOptions<int>()),
-            NullLogger<RequestBatchCoordinator<int>>.Instance,
-            metrics,
-            configuration);
+            concurrencyLimiter);
 
         var first = coordinator.ExecuteAsync(1);
         var second = coordinator.ExecuteAsync(2);
@@ -313,7 +338,11 @@ public sealed class ConsumerFailureTests
     public async Task ExecuteAsync_ConsumerStopsWithoutShutdown_FailsQueuedRequestsAndReportsSameFailure(
         bool canceled)
     {
-        var configuration = new RequestBatcherConfiguration<int>();
+        var startupOptions = new RequestBatchOptions<int>
+        {
+            MaxConcurrency = 1,
+        };
+        var metadata = new RequestBatcherMetadata<int>();
         var allSubmitted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously);
         var allowConsumerToStop = new TaskCompletionSource(
@@ -349,29 +378,31 @@ public sealed class ConsumerFailureTests
         var bufferQueue = new Mock<IBufferQueue>(MockBehavior.Strict);
         bufferQueue
             .Setup(candidate => candidate.GetProducer<PendingBatchRequest<int>>(
-                configuration.TopicName))
+                metadata.BatcherId))
             .Returns(producer.Object);
         bufferQueue
             .Setup(candidate => candidate.CreatePullConsumer<PendingBatchRequest<int>>(
                 It.Is<BufferPullConsumerOptions>(options =>
-                    options.TopicName == configuration.TopicName &&
+                    options.TopicName == metadata.BatcherId &&
                     options.GroupName == RequestBatchCoordinator<int>.ConsumerGroupName &&
                     options.BatchSize == 128 &&
                     options.AutoCommit)))
             .Returns(consumer.Object);
 
         await using var metrics = new RequestBatcherMetrics([new(128)]);
+        using var concurrencyLimiter = new DispatchConcurrencyLimiter<int>(startupOptions);
         var coordinator = new RequestBatchCoordinator<int>(
             bufferQueue.Object,
+            metrics,
+            NullLogger<RequestBatchCoordinator<int>>.Instance,
+            startupOptions,
+            metadata,
             (_, _) =>
             {
                 Interlocked.Increment(ref handlerInvocationCount);
                 return ValueTask.CompletedTask;
             },
-            Options.Create(new RequestBatchOptions<int>()),
-            NullLogger<RequestBatchCoordinator<int>>.Instance,
-            metrics,
-            configuration);
+            concurrencyLimiter);
 
         try
         {
@@ -458,11 +489,11 @@ public sealed class ConsumerFailureTests
     }
 
     private static async IAsyncEnumerable<IReadOnlyList<T>> ConsumeAndThrowAfterGateAsync<T>(
-        Task gate,
+        Task limiter,
         Exception exception,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        await gate.WaitAsync(cancellationToken);
+        await limiter.WaitAsync(cancellationToken);
         if (exception is not null)
         {
             throw exception;

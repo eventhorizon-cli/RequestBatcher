@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Moq;
 using RequestBatcher.Diagnostics;
 using RequestBatcher.Diagnostics.Metrics;
@@ -655,7 +654,7 @@ public sealed class RequestBatchCoordinatorTests
     }
 
     [Fact]
-    public void AddRequestBatcher_Configure_RegistersOptionsAndInvokesCallbackOnce()
+    public void AddRequestBatcher_Configure_RegistersStartupOptionsAndInvokesCallbackOnce()
     {
         var configureCallCount = 0;
         var services = new ServiceCollection();
@@ -674,13 +673,79 @@ public sealed class RequestBatchCoordinatorTests
 
         using var provider = services.BuildServiceProvider(
             new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
-        var options = provider.GetRequiredService<IOptions<RequestBatchOptions<int>>>().Value;
+        var options = provider.GetRequiredService<RequestBatchOptions<int>>();
 
         Assert.Equal(1, configureCallCount);
         Assert.Equal(32, options.BatchSize);
         Assert.Equal(4, options.MaxConcurrency);
         Assert.Equal(512, options.MaxPendingRequests);
         Assert.Equal(RequestBatchFullMode.Fail, options.FullMode);
+    }
+
+    [Fact]
+    public async Task AddRequestBatcher_RegistrationOptionsMutation_LeavesStartupOptionsAndDispatchUnchanged()
+    {
+        RequestBatchOptions<int>? defaultCapturedOptions = null;
+        RequestBatchOptions<int>? namedCapturedOptions = null;
+        var dispatchedBatchSizes = new ConcurrentQueue<int>();
+        var services = new ServiceCollection();
+        services.AddSingleton<Func<IReadOnlyList<int>, CancellationToken, ValueTask>>(
+            (requests, _) =>
+            {
+                dispatchedBatchSizes.Enqueue(requests.Count);
+                return ValueTask.CompletedTask;
+            });
+        services.AddRequestBatcher<int, TestBatchHandler<int>>(
+            ServiceLifetime.Singleton,
+            options =>
+            {
+                defaultCapturedOptions = options;
+                options.BatchSize = 32;
+                options.MaxConcurrency = 4;
+                options.MaxPendingRequests = 512;
+                options.FullMode = RequestBatchFullMode.Fail;
+            });
+        services.AddRequestBatcher<int, TestBatchHandler<int>>(
+            "named",
+            ServiceLifetime.Singleton,
+            options =>
+            {
+                namedCapturedOptions = options;
+                options.BatchSize = 8;
+                options.MaxConcurrency = 3;
+                options.MaxPendingRequests = 256;
+                options.FullMode = RequestBatchFullMode.Wait;
+            });
+        Assert.NotNull(defaultCapturedOptions);
+        Assert.NotNull(namedCapturedOptions);
+        defaultCapturedOptions.BatchSize = 2;
+        defaultCapturedOptions.MaxConcurrency = 1;
+        defaultCapturedOptions.MaxPendingRequests = 1;
+        defaultCapturedOptions.FullMode = RequestBatchFullMode.Wait;
+        namedCapturedOptions.BatchSize = 1;
+        namedCapturedOptions.MaxConcurrency = 1;
+        namedCapturedOptions.MaxPendingRequests = 1;
+        namedCapturedOptions.FullMode = RequestBatchFullMode.Fail;
+
+        await using var provider = services.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+        var registrationSnapshot = provider.GetRequiredService<RequestBatchOptions<int>>();
+        var namedRegistrationSnapshot = provider.GetRequiredKeyedService<RequestBatchOptions<int>>("named");
+
+        await Task.WhenAll(
+                provider.GetRequiredService<IRequestBatcher<int>>().ExecuteAsync(Enumerable.Range(0, 34)),
+                provider.GetRequiredKeyedService<IRequestBatcher<int>>("named").ExecuteAsync(Enumerable.Range(100, 10)))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(32, registrationSnapshot.BatchSize);
+        Assert.Equal(4, registrationSnapshot.MaxConcurrency);
+        Assert.Equal(512, registrationSnapshot.MaxPendingRequests);
+        Assert.Equal(RequestBatchFullMode.Fail, registrationSnapshot.FullMode);
+        Assert.Equal(8, namedRegistrationSnapshot.BatchSize);
+        Assert.Equal(3, namedRegistrationSnapshot.MaxConcurrency);
+        Assert.Equal(256, namedRegistrationSnapshot.MaxPendingRequests);
+        Assert.Equal(RequestBatchFullMode.Wait, namedRegistrationSnapshot.FullMode);
+        Assert.Equal([2, 2, 8, 32], dispatchedBatchSizes.Order());
     }
 
     [Theory]
@@ -820,8 +885,8 @@ public sealed class RequestBatchCoordinatorTests
             new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
 
         Assert.NotEqual(
-            provider.GetRequiredService<RequestBatcherConfiguration<int>>().TopicName,
-            provider.GetRequiredService<RequestBatcherConfiguration<string>>().TopicName);
+            provider.GetRequiredService<RequestBatcherMetadata<int>>().BatcherId,
+            provider.GetRequiredService<RequestBatcherMetadata<string>>().BatcherId);
 
         await Task.WhenAll(
             provider.GetRequiredService<IRequestBatcher<int>>().ExecuteAsync(42),
