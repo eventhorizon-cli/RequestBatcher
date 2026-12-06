@@ -2,6 +2,7 @@ using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Columns;
 using BenchmarkDotNet.Engines;
 using BenchmarkDotNet.Order;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace RequestBatcher.Benchmarks.InMemory;
@@ -42,12 +43,24 @@ public class DispatchLoopOverheadBenchmarks
     public int BatchSize { get; set; }
 
     /// <summary>
+    /// Gets or sets whether a fixed reloadable configuration is bound for the run.
+    /// </summary>
+    [Params(false, true)]
+    public bool Reloadable { get; set; }
+
+    /// <summary>
     /// Builds the public batcher and warms both submission paths outside measurement.
     /// </summary>
     [GlobalSetup]
     public void GlobalSetup()
     {
         var services = new ServiceCollection();
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Runtime:MaxConcurrency"] = MaxConcurrency.ToString(),
+            })
+            .Build();
         services.AddRequestBatcher<int, SynchronousHandler>(
             ServiceLifetime.Singleton,
             options =>
@@ -56,6 +69,10 @@ public class DispatchLoopOverheadBenchmarks
                 options.MaxConcurrency = MaxConcurrency;
                 options.MaxPendingRequests = RequestCount;
                 options.FullMode = RequestBatchFullMode.Wait;
+                if (Reloadable)
+                {
+                    options.BindReloadableOptions(configuration.GetSection("Runtime"));
+                }
             });
 
         _serviceProvider = services.BuildServiceProvider(new ServiceProviderOptions
@@ -96,7 +113,7 @@ public class DispatchLoopOverheadBenchmarks
     {
         await _serviceProvider.DisposeAsync().ConfigureAwait(false);
         Console.WriteLine(
-            $"Dispatch overhead validation: BatchSize={BatchSize}, Waves={_validatedWaves}, " +
+            $"Dispatch overhead validation: BatchSize={BatchSize}, Reloadable={Reloadable}, Waves={_validatedWaves}, " +
             $"RequestsPerWave={RequestCount}, ExactlyOnce=True, DispatchBounds=True");
     }
 

@@ -13,9 +13,8 @@ internal sealed class BatchDispatchLoop<TRequest> : IAsyncDisposable
 {
     private readonly RequestBatchConsumer<TRequest> _batchConsumer;
     private readonly CancellationTokenSource _executionFailureCancellation = new();
-    private readonly SemaphoreSlim _executionSlots;
+    private readonly IDispatchConcurrencyLimiter<TRequest> _concurrencyLimiter;
     private readonly ILogger _logger;
-    private readonly int _maxConcurrency;
     private readonly RequestBatcherMetrics _metrics;
     private readonly RequestBatcherMetadata _metadata;
 
@@ -23,20 +22,19 @@ internal sealed class BatchDispatchLoop<TRequest> : IAsyncDisposable
 
     public BatchDispatchLoop(
         RequestBatchHandler<TRequest> handler,
-        int maxConcurrency,
+        IDispatchConcurrencyLimiter<TRequest> concurrencyLimiter,
         ILogger logger,
         RequestBatcherMetadata metadata,
         RequestBatcherMetrics metrics)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        ArgumentOutOfRangeException.ThrowIfLessThan(maxConcurrency, 1);
+        ArgumentNullException.ThrowIfNull(concurrencyLimiter);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(metadata);
 
         _batchConsumer = new RequestBatchConsumer<TRequest>(handler, logger, metadata, metrics);
-        _executionSlots = new SemaphoreSlim(maxConcurrency, maxConcurrency);
+        _concurrencyLimiter = concurrencyLimiter;
         _logger = logger;
-        _maxConcurrency = maxConcurrency;
         _metrics = metrics;
         _metadata = metadata;
     }
@@ -64,24 +62,33 @@ internal sealed class BatchDispatchLoop<TRequest> : IAsyncDisposable
 
             while (true)
             {
-                await _executionSlots.WaitAsync(dispatchToken).ConfigureAwait(false);
-                var executionStarted = false;
+                await _concurrencyLimiter.WaitAsync(dispatchToken).ConfigureAwait(false);
+                bool enumerationEnded;
                 try
                 {
-                    if (!await enumerator.MoveNextAsync().ConfigureAwait(false))
-                    {
-                        return;
-                    }
-
-                    StartExecution(enumerator.Current, cancellationToken);
-                    executionStarted = true;
+                    enumerationEnded = !await enumerator.MoveNextAsync().ConfigureAwait(false);
                 }
-                finally
+                catch
                 {
-                    if (!executionStarted)
-                    {
-                        _executionSlots.Release();
-                    }
+                    _concurrencyLimiter.ReleaseUnusedSlot();
+                    throw;
+                }
+
+                if (enumerationEnded)
+                {
+                    _concurrencyLimiter.ReleaseUnusedSlot();
+                    return;
+                }
+
+                await _concurrencyLimiter.AcquireAsync(dispatchToken).ConfigureAwait(false);
+                try
+                {
+                    StartExecution(enumerator.Current, cancellationToken);
+                }
+                catch
+                {
+                    _concurrencyLimiter.Release();
+                    throw;
                 }
             }
         }
@@ -103,14 +110,8 @@ internal sealed class BatchDispatchLoop<TRequest> : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         // The coordinator calls this once after awaiting RunAsync, so no new execution can acquire a permit.
-        for (var i = 0; i < _maxConcurrency; i++)
-        {
-            await _executionSlots.WaitAsync().ConfigureAwait(false);
-        }
-
-        // Every execution has finished failure handling and returned its permit before resources are released.
+        await _concurrencyLimiter.WaitForDrainAsync().ConfigureAwait(false);
         _executionFailureCancellation.Dispose();
-        _executionSlots.Dispose();
     }
 
     private void StartExecution(
@@ -120,7 +121,7 @@ internal sealed class BatchDispatchLoop<TRequest> : IAsyncDisposable
         var processing = _batchConsumer.ExecuteAsync(pendingRequests, cancellationToken);
         if (processing.IsCompletedSuccessfully)
         {
-            _executionSlots.Release();
+            _concurrencyLimiter.Release();
             return;
         }
 
@@ -142,7 +143,7 @@ internal sealed class BatchDispatchLoop<TRequest> : IAsyncDisposable
         }
         finally
         {
-            _executionSlots.Release();
+            _concurrencyLimiter.Release();
         }
     }
 

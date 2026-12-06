@@ -18,6 +18,7 @@ or current releases. See the [benchmark index](../../tests/RequestBatcher.Benchm
 
 ## Scheduling and external I/O
 
+- [Reloadable concurrency](reloadable-concurrency/README.md): live changes on one batcher, correctness, and fixed-limit dispatch overhead.
 - [Paced batch fan-out](paced-batch-fanout/README.md): direct bulk queries versus batching under uniform explicit arrivals and simulated I/O.
 - [Queue pull capacity](queue-pull-capacity/README.md): prefilled queue draining and pipeline capacity with synchronous/asynchronous handlers.
 - [Arrival scheduling](arrival-scheduling/README.md): direct dispatch versus bounded offloading for asynchronous, CPU, and blocking work.

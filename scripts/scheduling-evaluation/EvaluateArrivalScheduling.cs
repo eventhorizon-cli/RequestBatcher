@@ -300,27 +300,27 @@ internal static class EvaluateArrivalScheduling
             """
         if (processing.IsCompletedSuccessfully)
         {
-            _executionSlots.Release();
+            _concurrencyLimiter.Release();
 """,
             """
         if (processing.IsCompletedSuccessfully)
         {
             EvaluationExecutionFinished?.Invoke();
-            _executionSlots.Release();
+            _concurrencyLimiter.Release();
 """);
         ReplaceOnce(
             loop,
             """
         finally
         {
-            _executionSlots.Release();
+            _concurrencyLimiter.Release();
         }
 """,
             """
         finally
         {
             EvaluationExecutionFinished?.Invoke();
-            _executionSlots.Release();
+            _concurrencyLimiter.Release();
         }
 """);
 

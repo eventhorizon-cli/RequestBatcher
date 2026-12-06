@@ -10,7 +10,6 @@ public static partial class RequestBatcherServiceCollectionExtensions
     /// </summary>
     /// <remarks>
     /// Resolve the batcher as a keyed service using <paramref name="batcherName"/>.
-    /// Its registration-time configuration is available through named options with the same name.
     /// </remarks>
     /// <typeparam name="TRequest">The request type.</typeparam>
     /// <typeparam name="THandler">The handler type.</typeparam>
@@ -27,12 +26,11 @@ public static partial class RequestBatcherServiceCollectionExtensions
         where THandler : class, IRequestBatchHandler<TRequest>
     {
         ValidateNamedRegistration<TRequest>(services, batcherName, handlerLifetime);
-        var options = CreateNamedOptions(configure);
+        var options = CreateOptions(configure);
 
         RegisterNamedBatcher<TRequest>(services, batcherName);
         services.Add(new ServiceDescriptor(
             typeof(IRequestBatchHandler<TRequest>), batcherName, typeof(THandler), handlerLifetime));
-        AddNamedOptions(services, batcherName, options);
         AddKeyedCoordinator<TRequest>(services, batcherName, handlerLifetime, options, batcherName);
         services.AddKeyedSingleton<IRequestBatcher<TRequest>>(
             batcherName,
@@ -46,7 +44,6 @@ public static partial class RequestBatcherServiceCollectionExtensions
     /// </summary>
     /// <remarks>
     /// Resolve the batcher as a keyed service using <paramref name="batcherName"/>.
-    /// Its registration-time configuration is available through named options with the same name.
     /// </remarks>
     /// <typeparam name="TRequest">The request type.</typeparam>
     /// <typeparam name="TResponse">The response type.</typeparam>
@@ -64,14 +61,13 @@ public static partial class RequestBatcherServiceCollectionExtensions
         where THandler : class, IRequestBatchHandler<TRequest, TResponse>
     {
         ValidateNamedRegistration<TRequest>(services, batcherName, handlerLifetime);
-        var options = CreateNamedOptions(configure);
-        var entryOptions = options.Project<RequestBatchEntry<TRequest, TResponse>>(static entry => entry.Request);
+        var options = CreateOptions(configure);
+        var entryOptions = options.ForEntries<RequestBatchEntry<TRequest, TResponse>>(static entry => entry.Request);
         var batcherKey = new object();
 
         RegisterNamedBatcher<TRequest>(services, batcherName);
         services.Add(new ServiceDescriptor(
             typeof(IRequestBatchHandler<TRequest, TResponse>), batcherName, typeof(THandler), handlerLifetime));
-        AddNamedOptions(services, batcherName, options);
         services.Add(new ServiceDescriptor(
             typeof(IRequestBatchHandler<RequestBatchEntry<TRequest, TResponse>>),
             batcherKey,
@@ -110,26 +106,11 @@ public static partial class RequestBatcherServiceCollectionExtensions
         }
     }
 
-    private static RequestBatchOptions<TRequest> CreateNamedOptions<TRequest>(
-        Action<RequestBatchOptions<TRequest>>? configure)
-    {
-        var options = new RequestBatchOptions<TRequest>();
-        configure?.Invoke(options);
-        return options.ValidateAndClone();
-    }
-
     private static void RegisterNamedBatcher<TRequest>(IServiceCollection services, string batcherName)
     {
         services.AddLogging();
         services.AddKeyedSingleton<RequestBatcherRegistration<TRequest>>(batcherName);
     }
-
-    private static void AddNamedOptions<TRequest>(
-        IServiceCollection services,
-        string batcherName,
-        RequestBatchOptions<TRequest> options) =>
-        services.AddOptions<RequestBatchOptions<TRequest>>(batcherName)
-            .Configure(configured => configured.CopyFrom(options));
 
     private static void AddKeyedCoordinator<TRequest>(
         IServiceCollection services,
@@ -138,9 +119,7 @@ public static partial class RequestBatcherServiceCollectionExtensions
         RequestBatchOptions<TRequest> options,
         string? batcherName)
     {
-        var configuration = new RequestBatcherConfiguration<TRequest>(batcherName, options);
-        AddBatcherServices(services, options, configuration.TopicName);
-        services.AddKeyedSingleton(serviceKey, configuration);
+        AddBatcherServices(services, options, serviceKey, batcherName);
         RegisterHandlerDelegate<TRequest>(services, handlerLifetime, serviceKey);
         services.AddKeyedSingleton<RequestBatchCoordinator<TRequest>>(serviceKey);
     }

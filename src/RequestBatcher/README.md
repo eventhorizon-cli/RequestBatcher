@@ -264,6 +264,28 @@ and latency target; see [Preparing Inputs for an Agent](https://github.com/event
 These inputs support an initial configuration proposal, not a performance guarantee.
 For a runnable comparison using an editable mock Handler, see the [Agent's configuration experiment guide](https://github.com/eventhorizon-cli/RequestBatcher/blob/main/scripts/mock-configuration/README.md).
 
+### Reloading MaxConcurrency
+
+```csharp
+builder.Services.AddRequestBatcher<PriceLookup, decimal?, CatalogHandler>(
+    "PriceLookup",
+    ServiceLifetime.Singleton,
+    options =>
+    {
+        options.MaxConcurrency = 2;
+        options.BindReloadableOptions(
+            builder.Configuration.GetSection("Batchers:PriceLookup:Runtime"));
+    });
+```
+
+For example, setting `Batchers:PriceLookup:Runtime:MaxConcurrency` to `8` increases the limit for this batcher after
+the provider emits a reload notification. Queued requests can use the additional slots while existing Handler batches
+continue. Existing Handler batches also continue when the limit is lowered, and new
+batches wait until the active count is below the new limit. The application can publish `2` to revert, or remove
+the key to use the validated registration value when no lower-priority source supplies it. Invalid values leave the
+last applied limit in place and generate a warning. A successful change is logged with the batcher identity and limits.
+`BatchSize` and queue settings remain fixed at registration.
+
 ### Configuration Reference
 
 | Option | Default | Behavior |
@@ -317,7 +339,8 @@ their parent.
   entry causes `InvalidOperationException` and fails that handler batch. Explicitly assigning `null` is valid for nullable
   responses. `SetResponses` with a factory evaluates all responses before assigning any entry.
 - Explicit group responses preserve input order and duplicates even when the group spans handler batches or partitions.
-- Queue capacity excludes executing requests: up to `MaxConcurrency * BatchSize` pulled requests may be in flight in addition.
+- Queue capacity excludes pulled requests. During a concurrency decrease, previously dispatched batches can exceed the
+  new limit, and one already pulled batch can wait for an execution slot.
 - `DisposeAsync` stops new admissions, drains accepted work including submissions waiting for capacity, and releases owned
   resources after the canceled consumer loop exits and final batch cleanup completes.
   Concurrent and repeated disposal calls share one operation. When registered through DI, the application

@@ -1,13 +1,35 @@
 using System.Numerics;
+using Microsoft.Extensions.Configuration;
 
 namespace RequestBatcher;
 
 /// <summary>
 /// Configures request batching and processing concurrency.
 /// </summary>
+/// <remarks>
+/// Startup settings are validated and fixed when the batcher is registered. They are held by the batcher
+/// rather than configured through the Options pipeline. A separately bound reloadable section can update
+/// supported settings at runtime.
+/// </remarks>
 /// <typeparam name="TRequest">The request type.</typeparam>
 public sealed class RequestBatchOptions<TRequest>
 {
+    internal IConfigurationSection? ReloadableSection { get; private set; }
+
+    /// <summary>
+    /// Binds the reloadable settings for this batcher to a configuration section.
+    /// </summary>
+    /// <param name="section">The configuration section that supplies reloadable settings.</param>
+    /// <remarks>
+    /// The provider must emit change notifications for updates to take effect.
+    /// An absent setting uses the validated registration value.
+    /// </remarks>
+    public void BindReloadableOptions(IConfigurationSection section)
+    {
+        ArgumentNullException.ThrowIfNull(section);
+        ReloadableSection = section;
+    }
+
     /// <summary>
     /// Gets or sets the maximum number of requests passed to one handler invocation.
     /// </summary>
@@ -32,11 +54,7 @@ public sealed class RequestBatchOptions<TRequest>
     /// </summary>
     public RequestBatchFullMode FullMode { get; set; } = RequestBatchFullMode.Wait;
 
-    internal RequestBatchPartitionKey<TRequest>? PartitionKey
-    {
-        get;
-        private set;
-    }
+    internal RequestBatchPartitionKey<TRequest>? PartitionKey { get; private set; }
 
     /// <summary>
     /// Routes requests with equal finite, integer-valued numeric keys to the same queue partition.
@@ -86,7 +104,24 @@ public sealed class RequestBatchOptions<TRequest>
             : RequestBatchPartitionKey<TRequest>.Create(partitionKeySelector, partitionCount);
     }
 
-    internal RequestBatchOptions<TRequest> ValidateAndClone()
+    internal RequestBatchOptions<TRequest> Snapshot() => (RequestBatchOptions<TRequest>)MemberwiseClone();
+
+    /// <summary>
+    /// Adapts the startup settings to the internal entries used by a request/response batcher.
+    /// </summary>
+    /// <param name="requestSelector">Selects the original request from an entry for partition routing.</param>
+    internal RequestBatchOptions<TEntry> ForEntries<TEntry>(Func<TEntry, TRequest> requestSelector) =>
+        new()
+        {
+            BatchSize = BatchSize,
+            MaxConcurrency = MaxConcurrency,
+            MaxPendingRequests = MaxPendingRequests,
+            FullMode = FullMode,
+            PartitionKey = PartitionKey?.Project(requestSelector),
+            ReloadableSection = ReloadableSection,
+        };
+
+    internal void Validate()
     {
         if (BatchSize <= 0)
         {
@@ -110,39 +145,5 @@ public sealed class RequestBatchOptions<TRequest>
         {
             throw new ArgumentOutOfRangeException(nameof(FullMode), FullMode, "Unknown full mode.");
         }
-
-        return new RequestBatchOptions<TRequest>
-        {
-            BatchSize = BatchSize,
-            MaxConcurrency = MaxConcurrency,
-            MaxPendingRequests = MaxPendingRequests,
-            FullMode = FullMode,
-            PartitionKey = PartitionKey,
-        };
-    }
-
-    internal RequestBatchOptions<TWrapped> Project<TWrapped>(Func<TWrapped, TRequest> requestSelector)
-    {
-        ArgumentNullException.ThrowIfNull(requestSelector);
-
-        return new RequestBatchOptions<TWrapped>
-        {
-            BatchSize = BatchSize,
-            MaxConcurrency = MaxConcurrency,
-            MaxPendingRequests = MaxPendingRequests,
-            FullMode = FullMode,
-            PartitionKey = PartitionKey?.Project(requestSelector),
-        };
-    }
-
-    internal void CopyFrom(RequestBatchOptions<TRequest> source)
-    {
-        ArgumentNullException.ThrowIfNull(source);
-
-        BatchSize = source.BatchSize;
-        MaxConcurrency = source.MaxConcurrency;
-        MaxPendingRequests = source.MaxPendingRequests;
-        FullMode = source.FullMode;
-        PartitionKey = source.PartitionKey;
     }
 }

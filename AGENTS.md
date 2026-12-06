@@ -128,6 +128,8 @@ You are an AI coding assistant for this repository.
 
 ## Testing and validation
 
+- Do not add or change production APIs, constructors, members, or visibility solely to make tests easier. Exercise
+  production behavior through its existing entry points and use test-owned collaborators when needed.
 - For performance work, see the [benchmark index](tests/RequestBatcher.Benchmarks/README.md) and
   [evaluation index](docs/evaluations/README.md). Preserve reusable validation scripts, benchmark workloads,
   concise evaluation conclusions, charts, and the documentation links that support them. Summaries must identify the

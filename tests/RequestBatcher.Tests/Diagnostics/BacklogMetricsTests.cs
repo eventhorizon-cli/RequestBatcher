@@ -184,9 +184,11 @@ public sealed class BacklogMetricsTests
 
         using var capture = new Capture();
         await using var metrics = new RequestBatcherMetrics([new(1)]);
+        using var concurrencyLimiter = new DispatchConcurrencyLimiter<int>(
+            new RequestBatchOptions<int> { MaxConcurrency = 1 });
         await using var dispatchLoop = new BatchDispatchLoop<int>(
             (_, _) => ValueTask.CompletedTask,
-            1,
+            concurrencyLimiter,
             NullLogger.Instance,
             new RequestBatcherMetadata("Int32", "prices"),
             metrics);

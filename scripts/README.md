@@ -4,7 +4,7 @@ Choose a directory by the question you want to answer. Each guide lists its comm
 
 | Task | Guide | What you get |
 | --- | --- | --- |
-| Choose settings for a workload | [Mock configuration](mock-configuration/README.md) · [中文手册](mock-configuration/README.zh-CN.md) | A matched direct baseline and candidate batch configurations, with caller P95, downstream calls saved and peak concurrency. The mock Handler is editable. |
+| Compare fixed settings or measure live reload | [Mock configuration](mock-configuration/README.md) · [中文手册](mock-configuration/README.zh-CN.md) | Matched direct and batcher cases, or one batcher under uniform or periodic-burst traffic across live concurrency changes. Reports caller P95, first-Handler wait, batch sizes and downstream calls/peaks. |
 | Compare package versions | [Package comparison](package-comparison/README.md) | Time and allocation for identical workloads against two specified NuGet versions. |
 | Measure instrumentation costs or inspect an allocation trace | [Observability](observability/README.md) | Tracing and metrics comparisons, plus allocation capture and analysis. |
 | Summarize partition benchmark results | [Partition submissions](partition-submissions/README.md) | Validated CSV and JSONL from the benchmark export and its diagnostic records. |

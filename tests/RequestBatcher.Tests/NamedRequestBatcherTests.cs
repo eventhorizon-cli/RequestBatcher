@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using Moq;
+using RequestBatcher.Diagnostics;
+using RequestBatcher.Scheduling;
 
 namespace RequestBatcher.Tests;
 
@@ -34,9 +36,8 @@ public sealed class NamedRequestBatcherTests
 
         Assert.Equal(2, probe.Batches.Count(batch => batch.SequenceEqual([1]) || batch.SequenceEqual([2])));
         Assert.Contains(probe.Batches, batch => batch.SequenceEqual([3, 4]));
-        var options = provider.GetRequiredService<IOptionsMonitor<RequestBatchOptions<int>>>();
-        Assert.Equal(1, options.Get(firstName).BatchSize);
-        Assert.Equal(2, options.Get(secondName).BatchSize);
+        Assert.Equal(1, provider.GetRequiredKeyedService<RequestBatchOptions<int>>(firstName).BatchSize);
+        Assert.Equal(2, provider.GetRequiredKeyedService<RequestBatchOptions<int>>(secondName).BatchSize);
         Assert.NotSame(first, second);
     }
 
@@ -66,13 +67,13 @@ public sealed class NamedRequestBatcherTests
 
         await using var provider = BuildProvider(services);
 
-        var topicNames = new[]
+        var batcherIds = new[]
         {
-            provider.GetRequiredService<RequestBatcherConfiguration<int>>().TopicName,
-            provider.GetRequiredKeyedService<RequestBatcherConfiguration<int>>(firstName).TopicName,
-            provider.GetRequiredKeyedService<RequestBatcherConfiguration<int>>(secondName).TopicName,
+            provider.GetRequiredService<RequestBatcherMetadata<int>>().BatcherId,
+            provider.GetRequiredKeyedService<RequestBatcherMetadata<int>>(firstName).BatcherId,
+            provider.GetRequiredKeyedService<RequestBatcherMetadata<int>>(secondName).BatcherId,
         };
-        Assert.Equal(3, topicNames.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(3, batcherIds.Distinct(StringComparer.Ordinal).Count());
 
         await Task.WhenAll(
                 provider.GetRequiredService<IRequestBatcher<int>>().ExecuteAsync(1),
@@ -81,6 +82,62 @@ public sealed class NamedRequestBatcherTests
             .WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal([1, 2, 3], probe.Batches.SelectMany(static batch => batch).Order());
+    }
+
+    [Fact]
+    public void AddRequestBatcher_SharedDefaultAndNamedKeysAcrossRequestTypes_ResolvesMatchingLimiterTypes()
+    {
+        const string sharedName = "shared";
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["int-named:MaxConcurrency"] = "4",
+                ["string-default:MaxConcurrency"] = "5",
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddSingleton(new BatchProbe());
+        services.AddRequestBatcher<int, RecordingHandler>(
+            ServiceLifetime.Singleton,
+            options => options.MaxConcurrency = 3);
+        services.AddRequestBatcher<int, RecordingHandler>(
+            sharedName,
+            ServiceLifetime.Singleton,
+            options =>
+            {
+                options.MaxConcurrency = 2;
+                options.BindReloadableOptions(configuration.GetSection("int-named"));
+            });
+        services.AddRequestBatcher<string, StringRecordingHandler>(
+            ServiceLifetime.Singleton,
+            options =>
+            {
+                options.MaxConcurrency = 1;
+                options.BindReloadableOptions(configuration.GetSection("string-default"));
+            });
+        services.AddRequestBatcher<string, StringRecordingHandler>(
+            sharedName,
+            ServiceLifetime.Singleton,
+            options => options.MaxConcurrency = 6);
+
+        using var provider = BuildProvider(services);
+
+        var intDefault = provider.GetRequiredKeyedService<IDispatchConcurrencyLimiter<int>>(null);
+        var intNamed = provider.GetRequiredKeyedService<IDispatchConcurrencyLimiter<int>>(sharedName);
+        var stringDefault = provider.GetRequiredKeyedService<IDispatchConcurrencyLimiter<string>>(null);
+        var stringNamed = provider.GetRequiredKeyedService<IDispatchConcurrencyLimiter<string>>(sharedName);
+
+        Assert.IsType<DispatchConcurrencyLimiter<int>>(intDefault);
+        Assert.IsType<ReloadableDispatchConcurrencyLimiter<int>>(intNamed);
+        Assert.IsType<ReloadableDispatchConcurrencyLimiter<string>>(stringDefault);
+        Assert.IsType<DispatchConcurrencyLimiter<string>>(stringNamed);
+        Assert.NotSame(intDefault, intNamed);
+        Assert.NotSame(intDefault, stringDefault);
+        Assert.NotSame(intDefault, stringNamed);
+        Assert.NotSame(intNamed, stringDefault);
+        Assert.NotSame(intNamed, stringNamed);
+        Assert.NotSame(stringDefault, stringNamed);
     }
 
     [Fact]
@@ -104,11 +161,13 @@ public sealed class NamedRequestBatcherTests
     }
 
     [Fact]
-    public void AddRequestBatcher_DuplicateResponseName_DoesNotChangeExistingRegistration()
+    public async Task AddRequestBatcher_DuplicateResponseName_DoesNotChangeExistingRegistration()
     {
         const string name = "price";
+        var probe = new BatchProbe();
         var services = new ServiceCollection();
-        services.AddRequestBatcher<int, string, RecordingStringResponseHandler>(
+        services.AddSingleton(probe);
+        services.AddRequestBatcher<int, string, ProbingStringResponseHandler>(
             name,
             ServiceLifetime.Singleton,
             options => options.BatchSize = 7);
@@ -116,7 +175,7 @@ public sealed class NamedRequestBatcherTests
         var configureCalls = 0;
 
         var exception = Assert.Throws<InvalidOperationException>(() =>
-            services.AddRequestBatcher<int, string, RecordingStringResponseHandler>(
+            services.AddRequestBatcher<int, string, ProbingStringResponseHandler>(
                 name,
                 ServiceLifetime.Singleton,
                 _ => configureCalls++));
@@ -125,10 +184,10 @@ public sealed class NamedRequestBatcherTests
         Assert.Equal(0, configureCalls);
         Assert.Equal(descriptorCount, services.Count);
 
-        using var provider = BuildProvider(services);
-        Assert.Equal(
-            7,
-            provider.GetRequiredService<IOptionsMonitor<RequestBatchOptions<int>>>().Get(name).BatchSize);
+        await using var provider = BuildProvider(services);
+        var batcher = provider.GetRequiredKeyedService<IRequestBatcher<int, string>>(name);
+        await batcher.ExecuteAsync(Enumerable.Range(0, 8)).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal([1, 7], probe.Batches.Select(static batch => batch.Length).Order());
     }
 
     [Fact]
@@ -310,13 +369,14 @@ public sealed class NamedRequestBatcherTests
     }
 
     [Fact]
-    public void AddRequestBatcher_NamedOptions_ConfigureOnceAndKeepDefaultIndependent()
+    public async Task AddRequestBatcher_NamedOptions_ConfigureOnceAndKeepDefaultIndependent()
     {
         const string name = "price";
         var configureCalls = 0;
+        var probe = new BatchProbe();
         var services = new ServiceCollection();
-        services.AddSingleton(new BatchProbe());
-        services.AddRequestBatcher<int, string, RecordingStringResponseHandler>(
+        services.AddSingleton(probe);
+        services.AddRequestBatcher<int, string, ProbingStringResponseHandler>(
             name,
             ServiceLifetime.Singleton,
             options =>
@@ -331,17 +391,14 @@ public sealed class NamedRequestBatcherTests
             ServiceLifetime.Singleton,
             options => options.BatchSize = 5);
 
-        using var provider = BuildProvider(services);
-        using var scope = provider.CreateScope();
-        var options = scope.ServiceProvider
-            .GetRequiredService<IOptionsSnapshot<RequestBatchOptions<int>>>();
+        await using var provider = BuildProvider(services);
+        var batcher = provider.GetRequiredKeyedService<IRequestBatcher<int, string>>(name);
+        await batcher.ExecuteAsync(Enumerable.Range(0, 33)).WaitAsync(TimeSpan.FromSeconds(5));
+        var defaultOptions = provider.GetRequiredService<RequestBatchOptions<int>>();
 
         Assert.Equal(1, configureCalls);
-        Assert.Equal(32, options.Get(name).BatchSize);
-        Assert.Equal(4, options.Get(name).MaxConcurrency);
-        Assert.Equal(512, options.Get(name).MaxPendingRequests);
-        Assert.Equal(RequestBatchFullMode.Fail, options.Get(name).FullMode);
-        Assert.Equal(5, options.Get(Options.DefaultName).BatchSize);
+        Assert.Equal([1, 32], probe.Batches.Select(static batch => batch.Length).Order());
+        Assert.Equal(5, defaultOptions.BatchSize);
     }
 
     [Theory]
@@ -542,6 +599,13 @@ public sealed class NamedRequestBatcherTests
         }
     }
 
+    private sealed class StringRecordingHandler : IRequestBatchHandler<string>
+    {
+        public ValueTask HandleAsync(
+            IReadOnlyList<string> requests,
+            CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+    }
+
     private sealed class FailingHandler(BatchProbe probe) : IRequestBatchHandler<int>
     {
         public ValueTask HandleAsync(
@@ -612,6 +676,22 @@ public sealed class NamedRequestBatcherTests
             foreach (var entry in entries)
             {
                 entry.SetResponse(entry.Request.ToString());
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class ProbingStringResponseHandler(BatchProbe probe) : IRequestBatchHandler<int, string>
+    {
+        public ValueTask HandleAsync(
+            IReadOnlyList<RequestBatchEntry<int, string>> entries,
+            CancellationToken cancellationToken = default)
+        {
+            probe.Record(entries.Select(static entry => entry.Request).ToArray());
+            for (var index = 0; index < entries.Count; index++)
+            {
+                entries[index].SetResponse(entries[index].Request.ToString());
             }
 
             return ValueTask.CompletedTask;
