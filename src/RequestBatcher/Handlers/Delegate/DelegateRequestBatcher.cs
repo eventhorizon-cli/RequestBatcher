@@ -11,11 +11,9 @@ internal sealed class DelegateRequestBatcher<TRequest>(
     [FromKeyedServices] RequestBatchCoordinator<TRequest> coordinator,
     [FromKeyedServices] DelegateRequestBatchHandler<TRequest> handler,
     RequestBatcherMetrics metrics,
-    [FromKeyedServices] RequestBatcherConfiguration<TRequest> configuration)
+    [FromKeyedServices] RequestBatcherMetadata<TRequest> metadata)
     : IRequestBatcher<TRequest>, IDelegateRequestBatcher<TRequest>
 {
-    private readonly RequestBatcherMetadata _metadata = configuration.Metadata;
-
     public Task ExecuteAsync(TRequest request, CancellationToken cancellationToken = default) =>
         throw MissingHandler();
 
@@ -90,8 +88,8 @@ internal sealed class DelegateRequestBatcher<TRequest>(
     {
         return metrics.ExecuteEnabled
             ? metrics.MeasureExecution(
-                _metadata.RequestTypeName,
-                _metadata.BatcherName,
+                metadata.RequestTypeName,
+                metadata.BatcherName,
                 kind,
                 (Batcher: this, State: state, Submit: submit),
                 static args => args.Batcher.ExecuteWithTracing(args.State, args.Submit))
@@ -102,6 +100,6 @@ internal sealed class DelegateRequestBatcher<TRequest>(
         TState state,
         Func<TState, SubmissionTraceContext?, IRequestCompletionObserver?, Task> submit) =>
         RequestBatcherTracing.Source.HasListeners()
-            ? RequestBatcherTracing.TraceCall(_metadata, state, submit)
+            ? RequestBatcherTracing.TraceCall(metadata, state, submit)
             : submit(state, null, null);
 }

@@ -3,7 +3,6 @@ using System.Runtime.ExceptionServices;
 using BufferQueue;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using RequestBatcher.Diagnostics;
 using RequestBatcher.Diagnostics.Logging;
 using RequestBatcher.Diagnostics.Metrics;
@@ -26,8 +25,8 @@ internal sealed class RequestBatchCoordinator<TRequest> : IRequestBatcher<TReque
     private const int Stopped = 2;
 
     private readonly object _lifecycleLock = new();
+    private readonly IDispatchConcurrencyLimiter<TRequest> _concurrencyLimiter;
     private readonly ILogger<RequestBatchCoordinator<TRequest>> _logger;
-    private readonly RequestBatchOptions<TRequest> _options;
     private readonly RequestBatcherMetrics _metrics;
     private readonly RequestBatcherMetadata _metadata;
     private readonly ConcurrentDictionary<PendingBatchRequest<TRequest>, byte> _pendingRequests = new();
@@ -48,51 +47,54 @@ internal sealed class RequestBatchCoordinator<TRequest> : IRequestBatcher<TReque
 
     public RequestBatchCoordinator(
         IBufferQueue bufferQueue,
-        [FromKeyedServices] RequestBatchHandler<TRequest> handler,
-        IOptions<RequestBatchOptions<TRequest>> options,
-        ILogger<RequestBatchCoordinator<TRequest>> logger,
         RequestBatcherMetrics metrics,
-        [FromKeyedServices] RequestBatcherConfiguration<TRequest> configuration)
+        ILogger<RequestBatchCoordinator<TRequest>> logger,
+        [FromKeyedServices] RequestBatchOptions<TRequest> options,
+        [FromKeyedServices] RequestBatcherMetadata<TRequest> metadata,
+        [FromKeyedServices] RequestBatchHandler<TRequest> handler,
+        [FromKeyedServices] IDispatchConcurrencyLimiter<TRequest> concurrencyLimiter)
     {
+        ArgumentNullException.ThrowIfNull(handler);
         ArgumentNullException.ThrowIfNull(metrics);
-        var topicName = configuration.TopicName;
-        _metadata = configuration.Metadata;
+        var batcherId = metadata.BatcherId;
+        _metadata = metadata;
         _logger = logger;
-        _options = (configuration.Options ?? options.Value).ValidateAndClone();
         _metrics = metrics;
+        ArgumentNullException.ThrowIfNull(concurrencyLimiter);
+        _concurrencyLimiter = concurrencyLimiter;
         _onRequestFinished = OnRequestFinished;
 
         _producer = new PendingRequestProducer<TRequest>(
-            bufferQueue.GetProducer<PendingBatchRequest<TRequest>>(topicName),
+            bufferQueue.GetProducer<PendingBatchRequest<TRequest>>(batcherId),
             _logger,
             _metadata.RequestTypeName,
-            _options.MaxPendingRequests,
+            options.MaxPendingRequests,
             _producerCancellation.Token);
 
-        _batchDispatchLoop = new BatchDispatchLoop<TRequest>(
-            handler,
-            _options.MaxConcurrency,
-            _logger,
-            _metadata,
-            _metrics);
         var consumer = bufferQueue.CreatePullConsumer<PendingBatchRequest<TRequest>>(
             new BufferPullConsumerOptions
             {
-                TopicName = topicName,
+                TopicName = batcherId,
                 GroupName = ConsumerGroupName,
-                BatchSize = _options.BatchSize,
+                BatchSize = options.BatchSize,
                 AutoCommit = true,
             });
 
+        _batchDispatchLoop = new BatchDispatchLoop<TRequest>(
+            handler,
+            _concurrencyLimiter,
+            _logger,
+            _metadata,
+            _metrics);
         _dispatchLoopTask = ExecutionContextIsolation.Run(
             () => _batchDispatchLoop.RunAsync(consumer, _consumerCancellation.Token));
 
         _logger.CoordinatorStarted(
             _metadata.RequestTypeName,
-            _options.BatchSize,
-            _options.MaxConcurrency,
-            _options.MaxPendingRequests,
-            _options.FullMode);
+            options.BatchSize,
+            options.MaxConcurrency,
+            options.MaxPendingRequests,
+            options.FullMode);
 
         // An already-completed loop can run failure handling before the monitor's first await yields.
         _dispatchLoopMonitorTask = ExecutionContextIsolation.Run(MonitorDispatchLoopAsync);
@@ -213,6 +215,7 @@ internal sealed class RequestBatchCoordinator<TRequest> : IRequestBatcher<TReque
             {
                 // Publish closed admission before checking for the last request's concurrent completion.
                 Interlocked.Exchange(ref _state, Stopping);
+                _concurrencyLimiter.StopUpdates();
                 if (Volatile.Read(ref _pendingRequestCount) == 0)
                 {
                     _pendingRequestsDrained.TrySetResult();
@@ -383,6 +386,7 @@ internal sealed class RequestBatchCoordinator<TRequest> : IRequestBatcher<TReque
 
             _consumerFailure ??= exception;
             Interlocked.Exchange(ref _state, Stopping);
+            _concurrencyLimiter.StopUpdates();
 
             pendingRequests = _pendingRequests.Keys.ToArray();
         }

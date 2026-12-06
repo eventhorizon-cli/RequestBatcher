@@ -1,5 +1,4 @@
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using RequestBatcher.Handlers.Delegate;
 
 namespace RequestBatcher;
@@ -112,7 +111,7 @@ public static partial class RequestBatcherServiceCollectionExtensions
         Action<RequestBatchOptions<TRequest>>? configure)
     {
         var options = RegisterDelegateOptions(services, batcherName, configure);
-        var entryOptions = options.Project<RequestBatchEntry<TRequest, TResponse>>(static entry => entry.Request);
+        var entryOptions = options.ForEntries<RequestBatchEntry<TRequest, TResponse>>(static entry => entry.Request);
         var batcherKey = RegisterDelegateBatcher(services, entryOptions, batcherName, ValidateResponses<TRequest, TResponse>);
 
         services.AddKeyedSingleton<ResponseRequestBatcher<TRequest, TResponse>>(batcherKey);
@@ -150,7 +149,7 @@ public static partial class RequestBatcherServiceCollectionExtensions
             throw new InvalidOperationException($"A request batcher for '{typeof(TRequest)}' has already been registered.");
         }
 
-        var options = CreateNamedOptions(configure);
+        var options = CreateOptions(configure);
         if (batcherName is null)
         {
             RegisterDefaultBatcher<TRequest>(services);
@@ -161,8 +160,6 @@ public static partial class RequestBatcherServiceCollectionExtensions
         }
 
         services.AddLogging();
-        services.AddOptions<RequestBatchOptions<TRequest>>(batcherName ?? Options.DefaultName)
-            .Configure(configured => configured.CopyFrom(options));
         return options;
     }
 

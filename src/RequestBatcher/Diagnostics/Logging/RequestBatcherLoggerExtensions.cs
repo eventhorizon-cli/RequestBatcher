@@ -5,9 +5,30 @@ namespace RequestBatcher.Diagnostics.Logging;
 internal static partial class RequestBatcherLoggerExtensions
 {
     [LoggerMessage(
+        EventId = 1010,
+        Level = LogLevel.Information,
+        Message = "Request batcher {RequestType} ({BatcherName}) changed MaxConcurrency from {PreviousLimit} to {NewLimit}.")]
+    public static partial void MaxConcurrencyChanged(
+        this ILogger logger,
+        string requestType,
+        string? batcherName,
+        int previousLimit,
+        int newLimit);
+
+    [LoggerMessage(
+        EventId = 1011,
+        Level = LogLevel.Warning,
+        Message = "Request batcher {RequestType} ({BatcherName}) rejected reloadable options: {Reason}")]
+    public static partial void ReloadableOptionsRejected(
+        this ILogger logger,
+        string requestType,
+        string? batcherName,
+        string reason);
+
+    [LoggerMessage(
         EventId = 1000,
         Level = LogLevel.Debug,
-        Message = "Request batcher for {RequestType} started. BatchSize={BatchSize}, MaxConcurrency={MaxConcurrency}, " +
+        Message = "Request batcher for {RequestType} started. BatchSize={BatchSize}, MaxConcurrency={MaxConcurrency} (registered), " +
                   "MaxPendingRequests={MaxPendingRequests}, FullMode={FullMode}.")]
     public static partial void CoordinatorStarted(
         this ILogger logger,

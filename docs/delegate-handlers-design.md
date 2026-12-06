@@ -24,7 +24,7 @@ services.AddDelegateRequestBatcher<int, decimal?>(batcherName: "price");
 
 Both request-only and response registrations support default and named pipelines,
 the same options, and the existing uniqueness rule for original request type plus
-name. A named inline registration exposes the same named options snapshot. Invalid
+name. A named inline registration uses its own startup settings. Invalid
 or duplicate registration fails before changing services or running configuration.
 
 `RequestBatcherDelegateExtensions.ExecuteAsync` adds single-request and explicit-list

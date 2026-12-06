@@ -57,7 +57,7 @@ RequestBatcher 基于 [BufferQueue](https://github.com/eventhorizon-cli/BufferQu
 RequestBatcher 通过 `MaxConcurrency` 限制 Handler 批次并发，消费循环负责拉取和分发。详见[内部调度设计](docs/batch-dispatch-redesign.zh-CN.md#队列拓扑)。
 
 这种批次处理可以理解为**机会式攒批（Opportunistic Batching）**：请求写入 BufferQueue 后会发出通知，唤醒空闲的消费流程。
-消费流程先占用一个执行名额，再通过拉取 API 从一个 Partition 拉取最多 `BatchSize` 条请求（默认 128 条），随后分发这一批。
+有空闲执行名额时，消费流程通过拉取 API 从一个 Partition 拉取最多 `BatchSize` 条请求（默认 128 条），随后分发这一批。
 如果当前不足一批，就直接取出已有请求，不额外等待凑满。
 
 `RequestBatchCoordinator<TRequest>` 已改为内部类型，原来直接引用它的代码需改用公开的 `IRequestBatcher<TRequest>` 接口。
@@ -67,7 +67,8 @@ RequestBatcher 通过 `MaxConcurrency` 限制 Handler 批次并发，消费循�
 调度循环分发一个批次后会继续运行。只要还有空闲名额，就可以继续拉取和分发下一批，无需等待刚分发的批次完成。
 每一批独占一个执行名额，处理结束后归还。
 
-**有空闲执行名额，但所有 Partition 都没有数据时，才等待新数据通知；执行名额用满时，则等待正在执行的批次完成。**
+**有空闲执行名额，但所有 Partition 都没有数据时，调度循环等待新数据通知。名额用满时，循环等待空位；
+批次完成或上调并发上限后，都可能继续分发。**
 
 这个过程不依赖定时轮询，也没有固定的收集窗口。有空闲名额时，等待主要来自唤醒和调度；名额占满时，请求仍需排队。
 `BatchSize` 只限制每批的最大数量：低流量时一批可能只有一个请求，请求短时间集中到达时则可能合并同一 Partition 中的多个请求。
@@ -267,6 +268,26 @@ builder.Services.AddRequestBatcher<ProductQueryItem, ProductBatchHandler>(
 
 `partitionCount` 决定请求分布在哪些队列中，相同键值始终路由到同一 Partition。`MaxConcurrency` 限制同一个
 批处理服务中同时执行的 Handler 批次数，所有 Partition 共享这些名额。同一 Partition 也可以同时执行多个批次。
+
+### 动态调整 MaxConcurrency
+
+```csharp
+builder.Services.AddRequestBatcher<PriceLookup, decimal?, CatalogHandler>(
+    "PriceLookup",
+    ServiceLifetime.Singleton,
+    options =>
+    {
+        options.MaxConcurrency = 2;
+        options.BindReloadableOptions(
+            builder.Configuration.GetSection("Batchers:PriceLookup:Runtime"));
+    });
+```
+
+例如，将 `Batchers:PriceLookup:Runtime:MaxConcurrency` 从 `2` 调到 `8`，配置源发出重载通知后，队列中的请求可以使用新增名额，
+无需等待原来的 Handler 批次结束。
+降低上限时，已开始的 Handler 批次继续执行；只有当前批次数低于新上限时，才会分发新批次。发布 `2` 可以回退。
+删除配置键后，如果其他配置层也没有该键，就恢复到注册时经过校验的值。无效值会保留上一次生效的上限，并记录告警。
+成功变更会记录 Batcher 标识和新旧上限。`BatchSize` 和队列配置在注册后保持固定。
 
 ### 参数说明
 
@@ -794,7 +815,8 @@ DI 生命周期：Singleton 在容器内共享，Scoped 在同一批次内共享
 
 1. 调用方通过 `ExecuteAsync(request)` 提交单个请求，或通过 `ExecuteAsync(requests)` 提交一组请求。
 2. RequestBatcher 根据容量配置接收请求，并将每个请求路由到一个内存 Partition。
-3. 内部 `BatchDispatchLoop` 先获取一个空闲执行名额，再从一个 Partition 拉取最多 `BatchSize` 个已排队请求，并自动提交队列消费进度。
+3. 有空闲执行名额时，内部 `BatchDispatchLoop` 从一个 Partition 拉取最多 `BatchSize` 个已排队请求，并自动提交队列消费进度。
+   启用动态配置时，拉取返回后还会按最新上限取得名额，再分发批次。
 4. 尚未分发就已取消的请求会被跳过，其余请求交给 Handler 处理；不同提交中的请求可能共享同一次 Handler 调用。
 5. Handler 的处理结果会完成相应请求的 `Task`；显式批量提交的 `Task` 会等待该组所有请求完成。
 
@@ -808,8 +830,9 @@ DI 生命周期：Singleton 在容器内共享，Scoped 在同一批次内共享
 ### 容量与背压
 
 `MaxPendingRequests` 是内部 BufferQueue 中仍处于排队状态的请求容量上限。分发循环拉取批次时会自动提交消费进度，
-随后才启动 Handler。因此，除了排队容量外，最多还有 `MaxConcurrency * BatchSize` 个已拉取请求正在执行。它不限制
-一次显式提交的请求数量，也不限制正在等待容量的调用方数量：
+随后才启动 Handler。已拉取的请求不计入队列容量。动态降低并发时，已经分发的批次数可能暂时高于新上限，
+正在进行的拉取最多还会产生一个等待执行名额的批次。显式提交超过该容量时的行为由 `FullMode` 决定，
+等待容量的调用方不占用队列名额：
 
 - `FullMode = Wait` 在队列空间不足时异步等待，并支持调用方在等待期间取消。
 - `Wait` 模式下，一组请求的数量不超过 `MaxPendingRequests` 时，会等到队列能容纳整组请求后一起入队；超过时，
@@ -868,13 +891,13 @@ builder.Services.AddRequestBatcher<PriceLookup, decimal?, CatalogHandler>(
 指定更大的 Partition 数量后，相同键值的请求会进入同一 Partition。数值键的值必须是有限整数，字符串键不能为 `null`。
 相同键值仍可能分到不同 Handler 批次，路由不会自动去重，也不保证 Handler 的执行顺序。
 
-下图中，`P` 表示内部 Partition 数量，`H = MaxConcurrency` 表示同时执行的 Handler 批次数上限。
+下图展示固定并发配置下的调度流程。`P` 表示内部 Partition 数量，`H = MaxConcurrency` 表示同时执行的 Handler 批次数上限。
 
 ![内部调度流程](docs/assets/request-batcher-dispatch-scheduling.zh-CN.svg)
 
-一个 `BatchDispatchLoop` 负责所有 Partition，只有在取得执行名额后才会从队列拉取批次，因此请求只在 BufferQueue
-中等待，不会进入应用自行维护的转交队列。执行名额在一次 Handler 批次调用完成后释放，而不是批次内某个请求单独
-完成时释放。任一批次完成后，调度循环就可以拉取并启动下一批，无需等待其他正在执行的批次全部完成。
+一个 `BatchDispatchLoop` 负责所有 Partition，有空闲名额时才会从队列拉取批次。启用动态配置时，拉取返回后按
+最新上限取得名额再分发。执行名额在一次 Handler 批次调用完成后释放。有可用名额时，调度循环可以分发下一批，
+无需等待其他正在执行的批次全部完成。
 
 启用按 Key 路由时，队列会轮流尝试从各 Partition 拉取批次，跳过没有数据的 Partition；但不保证各 Partition
 占用 Handler 的时间相等，也不保证不同键值之间公平。

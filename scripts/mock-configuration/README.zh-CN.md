@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-如果希望减少下游调用，又担心调用方等得太久，可以用同一批输入跑两条路径。直调时，每次提交单独交给模拟 Handler；接入 RequestBatcher 后，多个提交可以共用一个 Handler 批次。两条路径使用相同的拆批和下游耗时逻辑。每组配置都在独立的 .NET 10 进程中运行。
+如果希望减少下游调用，又担心调用方等得太久，可以用同一批输入跑两条路径。直调时，每次提交单独交给模拟 Handler；接入 RequestBatcher 后，多个提交可以共用一个 Handler 批次。两条路径使用相同的拆批和下游耗时逻辑。固定配置对照的每组配置都在独立的 .NET 10 进程中运行。
 
 ## 跑一组对照
 
@@ -47,4 +47,27 @@ dotnet run --no-cache --configuration Release --file scripts/mock-configuration/
   --seconds 20 --warmup-seconds 3 --output /tmp/paced-fanout/custom.json
 ```
 
-将模式改为 `--mode direct`，并为直调基线选择另一个输出文件，例如 `--output /tmp/paced-fanout/direct.json`。直调时每次提交独立处理，没有共享的并发名额或队列。JSON 记录运行时、配置和延迟分布，同名的 `.samples.csv` 记录每次提交的计划时间、实际时间和完成时间。每个阶段最多支持 50 万次提交、1,000 万项请求，流量发送结束后最多再等 120 秒，让已提交的工作完成。
+将模式改为 `--mode direct`，并为直调基线选择另一个输出文件，例如 `--output /tmp/paced-fanout/direct.json`。直调时每次提交独立处理，没有共享的并发名额或队列。JSON 记录运行时、配置和延迟分布，同名的 `.samples.csv` 记录每次提交的计划时间、实际时间和完成时间。一次运行最多支持 50 万次提交、1,000 万项请求，流量发送结束后最多再等 120 秒，让已提交的工作完成。
+
+## 测量运行时调整并发
+
+下面的命令在同一个 Batcher 上持续发流 12 秒，计划在第 4 秒和第 8 秒分别将并发从 2 调到 8、再调回 2。
+热更新实验不执行预热，实际阶段边界以变更日志为准。
+
+```bash
+dotnet run --no-cache --configuration Release --file scripts/mock-configuration/MeasurePacedBatchFanout.cs -- \
+  --mode batcher --reload-phases 2,8,2 --phase-seconds 4 --rate 500 \
+  --profile scripts/mock-configuration/example.json --batch-size 120 \
+  --concurrency 2 --downstream-batch-size 30 --pending-capacity 65536 \
+  --output /tmp/paced-fanout/reload-burst.json
+```
+
+示例配置使用突发流量。若要只比较流量形态，可复制同一个配置文件，将 `burstPeriodMs` 和 `burstActiveMs` 都设为 0，
+并保持项数、耗时样本和随机种子一致。均匀和突发实验分别使用不同的 `--output` 文件。
+也可以去掉 `--profile` 并指定 `--submission-size` 和 `--delay-ms`，使用固定项数和耗时。
+
+脚本依据 Batcher 记录的并发变更日志划分阶段，并检查每项响应值、显式提交的响应顺序、每项恰好处理一次和最终排空。
+提交耗时按实际发送时刻分组，Handler 批大小和下游调用数按各自的启动时刻分组。阶段峰值统计时间窗内所有活跃调用，
+包含上阶段尚未结束的调用。日志在上限应用后发出，边界附近的 Handler 可能先于日志启动。降低上限后，原有批次仍会运行，
+因此 Handler 峰值可能暂时超过新上限。下游峰值还取决于 Handler 的拆批方式。最后阶段的峰值统计到计划发流窗口结束，
+随后另行验证排空。

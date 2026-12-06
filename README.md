@@ -70,7 +70,7 @@ RequestBatcher uses `MaxConcurrency` to limit concurrent Handler batches; its co
 batches. See the [internal dispatch design](docs/batch-dispatch-redesign.md#topology).
 
 This is **opportunistic batching**: writing a request to BufferQueue sends a push notification that wakes an idle
-consumer. It first acquires one execution slot, then pulls up to `BatchSize` requests (default: 128) from one partition
+consumer. When an execution slot is available, it pulls up to `BatchSize` requests (default: 128) from one partition
 and dispatches that batch. If fewer requests are available, it takes those immediately without waiting to fill the batch.
 
 `RequestBatchCoordinator<TRequest>` is internal. Code that previously referenced it directly must use the public
@@ -83,7 +83,7 @@ After dispatching a batch, the loop continues. If another slot is available, it 
 without waiting for the previous batch to finish. Each batch holds one slot until its processing completes.
 
 **With a free execution slot and no data in any partition, it waits for a data notification. When all slots are occupied,
-it waits for an executing batch to complete.**
+it waits for capacity, which can become available when a batch completes or the limit is raised.**
 
 There is no periodic polling or fixed collection window. With a free slot, waiting mainly comes from wake-up and
 scheduling; when all slots are occupied, requests must wait for capacity to execute. `BatchSize` limits the number of
@@ -309,6 +309,28 @@ builder.Services.AddRequestBatcher<ProductQueryItem, ProductBatchHandler>(
 `partitionCount` controls how requests are distributed across queues; equal keys always route to the same partition.
 `MaxConcurrency` limits concurrent handler batches for one registered batcher, with all partitions sharing those slots.
 A single partition can also supply several concurrent batches.
+
+### Reloading MaxConcurrency
+
+```csharp
+builder.Services.AddRequestBatcher<PriceLookup, decimal?, CatalogHandler>(
+    "PriceLookup",
+    ServiceLifetime.Singleton,
+    options =>
+    {
+        options.MaxConcurrency = 2;
+        options.BindReloadableOptions(
+            builder.Configuration.GetSection("Batchers:PriceLookup:Runtime"));
+    });
+```
+
+For example, setting `Batchers:PriceLookup:Runtime:MaxConcurrency` to `8` increases the limit for this batcher after
+the provider emits a reload notification. Queued requests can use the additional slots while existing Handler batches
+continue. Existing Handler batches also continue when the limit is lowered, and new
+batches wait until the active count is below the new limit. The application can publish `2` to revert, or remove
+the key to use the validated registration value when no lower-priority source supplies it. Invalid values leave the
+last applied limit in place and generate a warning. A successful change is logged with the batcher identity and limits.
+`BatchSize` and queue settings remain fixed at registration.
 
 ### Configuration Reference
 
@@ -886,9 +908,10 @@ path for each accepted request.
 ### Capacity and Backpressure
 
 `MaxPendingRequests` sets the bounded BufferQueue capacity for requests that remain queued. A batch is auto-committed
-when the dispatch loop pulls it, before its handler starts. Therefore, up to `MaxConcurrency * BatchSize` pulled
-requests can be executing in addition to queued capacity. It is not a limit on the size of an explicit submission or
-on the number of callers waiting for capacity:
+when the dispatch loop pulls it, before its handler starts. Pulled requests are outside the queued capacity. During a
+concurrency decrease, previously dispatched batches can exceed the new limit, and a pull already in progress can leave
+one additional batch waiting for a slot. How an oversized explicit submission is handled depends on `FullMode`.
+Callers waiting for capacity do not occupy queue slots:
 
 - `FullMode = Wait` waits asynchronously for enough capacity and honors caller cancellation while waiting.
 - In `Wait` mode, a group no larger than the capacity is admitted atomically. A larger group is split into consecutive
@@ -950,14 +973,15 @@ With a larger count, equal keys route to the same partition. Supported keys are 
 and non-null string keys. Equal keys can still span multiple handler batches; routing does not deduplicate requests
 or guarantee handler execution order.
 
-In the diagram, `P` is the internal partition count and `H = MaxConcurrency` is the handler-batch concurrency limit.
+The diagram shows fixed concurrency. `P` is the internal partition count and `H = MaxConcurrency` is the handler-batch
+concurrency limit.
 
 ![Internal dispatch scheduling](docs/assets/request-batcher-dispatch-scheduling.svg)
 
 One `BatchDispatchLoop` owns all `P` partitions and shares `H` global execution slots. It waits for a free slot before
-pulling a queue batch, then starts its handler and returns to waiting for another slot. When all slots are occupied,
-requests remain in BufferQueue. As soon as any one handler batch completes, its slot becomes free and the loop can pull
-the next batch while the other handlers keep running. It does not wait for all currently running batches to finish.
+pulling a queue batch, then starts its handler and returns to waiting for another slot. When the limit is reloadable,
+the loop checks capacity again after a pull before starting the handler. When a slot becomes available, it can process
+the next batch while other handlers keep running.
 
 When keyed routing is enabled, the queue rotates pull opportunities among readable partitions. This does not promise
 equal handler execution time or fairness between individual keys.

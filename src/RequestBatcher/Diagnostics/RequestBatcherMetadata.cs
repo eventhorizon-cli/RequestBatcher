@@ -2,7 +2,7 @@ using RequestBatcher.Diagnostics.Tracing;
 
 namespace RequestBatcher.Diagnostics;
 
-internal sealed class RequestBatcherMetadata
+internal class RequestBatcherMetadata
 {
     public RequestBatcherMetadata(string requestTypeName, string? batcherName = null)
     {

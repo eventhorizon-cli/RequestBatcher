@@ -1,10 +1,14 @@
 using BufferQueue;
 using BufferQueue.Memory;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
+using RequestBatcher.Diagnostics;
 using RequestBatcher.Diagnostics.Metrics;
 using RequestBatcher.Handlers;
 using RequestBatcher.PendingRequests;
+using RequestBatcher.Scheduling;
 
 namespace RequestBatcher;
 
@@ -32,7 +36,7 @@ public static partial class RequestBatcherServiceCollectionExtensions
         return AddRequestBatcherCore<TRequest>(
             services,
             handlerLifetime,
-            configure,
+            CreateOptions(configure),
             services => services.Add(new ServiceDescriptor(
                 typeof(IRequestBatchHandler<TRequest>),
                 typeof(THandler),
@@ -70,7 +74,7 @@ public static partial class RequestBatcherServiceCollectionExtensions
     private static IServiceCollection AddRequestBatcherCore<TRequest>(
         IServiceCollection services,
         ServiceLifetime handlerLifetime,
-        Action<RequestBatchOptions<TRequest>>? configure,
+        RequestBatchOptions<TRequest> options,
         Action<IServiceCollection> registerHandler)
     {
         if (services.Any(descriptor =>
@@ -81,12 +85,9 @@ public static partial class RequestBatcherServiceCollectionExtensions
         }
 
         services.AddLogging();
-        var optionsSnapshot = ConfigureOptions(services, configure);
 
         registerHandler(services);
-        var configuration = new RequestBatcherConfiguration<TRequest>();
-        AddBatcherServices(services, optionsSnapshot, configuration.TopicName);
-        services.AddSingleton(configuration);
+        AddBatcherServices(services, options);
         RegisterHandlerDelegate<TRequest>(services, handlerLifetime);
         services.AddSingleton<RequestBatchCoordinator<TRequest>>();
         services.AddSingleton<IRequestBatcher<TRequest>>(
@@ -103,15 +104,15 @@ public static partial class RequestBatcherServiceCollectionExtensions
     {
         RegisterDefaultBatcher<TRequest>(services);
 
-        var configuredOptions = ConfigureOptions(services, configure);
-        var entryOptions = configuredOptions
-            .Project<RequestBatchEntry<TRequest, TResponse>>(static entry => entry.Request);
+        var options = CreateOptions(configure);
+        var entryOptions = options
+            .ForEntries<RequestBatchEntry<TRequest, TResponse>>(static entry => entry.Request);
 
         registerHandler(services);
         AddRequestBatcherCore<RequestBatchEntry<TRequest, TResponse>>(
             services,
             handlerLifetime,
-            options => options.CopyFrom(entryOptions),
+            entryOptions,
             services => services.Add(new ServiceDescriptor(
                 typeof(IRequestBatchHandler<RequestBatchEntry<TRequest, TResponse>>),
                 typeof(ResponseRequestBatchHandler<TRequest, TResponse>),
@@ -121,46 +122,71 @@ public static partial class RequestBatcherServiceCollectionExtensions
         return services;
     }
 
-    private static RequestBatchOptions<TRequest> ConfigureOptions<TRequest>(
-        IServiceCollection services,
-        Action<RequestBatchOptions<TRequest>>? configure)
+    private static RequestBatchOptions<TRequest> CreateOptions<TRequest>(Action<RequestBatchOptions<TRequest>>? configure)
     {
-        // BufferQueue materializes topic topology during service registration, so both layers share one snapshot.
-        var configuredOptions = new RequestBatchOptions<TRequest>();
-        configure?.Invoke(configuredOptions);
-        var optionsSnapshot = configuredOptions.ValidateAndClone();
-
-        services
-            .AddOptions<RequestBatchOptions<TRequest>>()
-            .Configure(options => options.CopyFrom(optionsSnapshot))
-            .Validate(
-                static options => options.BatchSize > 0,
-                "Batch size must be greater than zero.")
-            .Validate(
-                static options => options.MaxConcurrency > 0,
-                "Maximum concurrency must be greater than zero.")
-            .Validate(
-                static options => options.MaxPendingRequests > 0,
-                "Maximum pending requests must be greater than zero.")
-            .Validate(
-                static options => Enum.IsDefined(options.FullMode),
-                "Unknown full mode.");
-
-        return optionsSnapshot;
+        var options = new RequestBatchOptions<TRequest>();
+        configure?.Invoke(options);
+        options.Validate();
+        // A callback can retain its argument; keep subsequent mutations from changing queue and dispatch settings.
+        return configure is null ? options : options.Snapshot();
     }
 
     private static void AddBatcherServices<TRequest>(
         IServiceCollection services,
         RequestBatchOptions<TRequest> options,
-        string topicName)
+        object? serviceKey = null,
+        string? batcherName = null)
     {
+        var metadata = new RequestBatcherMetadata<TRequest>(batcherName);
+        var batcherId = metadata.BatcherId;
+        services.AddKeyedSingleton(serviceKey, metadata);
+        services.AddKeyedSingleton(serviceKey, options);
         services.AddSingleton(new RequestBatcherMetricsConfiguration(options.BatchSize));
+        if (options.ReloadableSection is { } section)
+        {
+            services.AddKeyedSingleton<IDispatchConcurrencyLimiter<TRequest>, ReloadableDispatchConcurrencyLimiter<TRequest>>(serviceKey);
+            var registeredConcurrency = options.MaxConcurrency;
+            services.AddOptions<RequestBatchReloadableOptions>(batcherId)
+                .Configure(candidate =>
+                {
+                    candidate.MaxConcurrency = registeredConcurrency;
+                    try
+                    {
+                        if (section.Value is not null ||
+                            section[nameof(candidate.MaxConcurrency)] == string.Empty ||
+                            section.GetSection(nameof(candidate.MaxConcurrency)).GetChildren().Any())
+                        {
+                            candidate.Error = "MaxConcurrency must be a positive integer.";
+                            return;
+                        }
+
+                        section.Bind(candidate, binder => binder.ErrorOnUnknownConfiguration = true);
+                        if (candidate.MaxConcurrency <= 0)
+                        {
+                            candidate.Error = "MaxConcurrency must be a positive integer.";
+                        }
+                    }
+                    catch (InvalidOperationException exception)
+                    {
+                        candidate.Error = exception.Message;
+                    }
+                });
+            // The guarded Configure callback binds manually so bad input cannot escape OptionsMonitor's reload.
+            // Unlike OptionsBuilder.Bind, Configure does not register the configuration's change token.
+            services.AddSingleton<IOptionsChangeTokenSource<RequestBatchReloadableOptions>>(
+                new ConfigurationChangeTokenSource<RequestBatchReloadableOptions>(batcherId, section));
+        }
+        else
+        {
+            services.AddKeyedSingleton<IDispatchConcurrencyLimiter<TRequest>, DispatchConcurrencyLimiter<TRequest>>(serviceKey);
+        }
+
         services.TryAddSingleton<RequestBatcherMetrics>();
         services.AddBufferQueue(queue =>
             queue.UseMemory(memory =>
                 memory.AddTopic<PendingBatchRequest<TRequest>>(topic =>
                 {
-                    topic.TopicName = topicName;
+                    topic.TopicName = batcherId;
                     topic.PartitionNumber = GetPartitionCount(
                         options.PartitionKey?.PartitionCount ?? 1,
                         options.PartitionKey is not null);
