@@ -328,8 +328,9 @@ For example, setting `Batchers:PriceLookup:Runtime:MaxConcurrency` to `8` increa
 the provider emits a reload notification. Queued requests can use the additional slots while existing Handler batches
 continue. Existing Handler batches also continue when the limit is lowered, and new
 batches wait until the active count is below the new limit. The application can publish `2` to revert, or remove
-the key to use the validated registration value when no lower-priority source supplies it. Invalid values leave the
-last applied limit in place and generate a warning. A successful change is logged with the batcher identity and limits.
+the key to use the validated registration value when no lower-priority source supplies it. The batcher ignores other
+keys in the bound section. If `MaxConcurrency` is invalid, the batcher keeps the last applied limit and logs a warning.
+A successful change is logged with the batcher identity and limits.
 `BatchSize` and queue settings remain fixed at registration.
 
 ### Configuration Reference

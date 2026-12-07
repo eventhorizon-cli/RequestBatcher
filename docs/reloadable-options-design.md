@@ -5,8 +5,9 @@
 Each default or named batcher may bind a reloadable configuration section with
 `RequestBatchOptions<TRequest>.BindReloadableOptions`. The section currently supports only `MaxConcurrency`.
 The registration-time value remains mandatory, is validated independently, and supplies the initial and fallback value.
-An absent key in the effective configuration restores that value. A positive integer overrides it. Invalid,
-unparseable, empty, nested, or unknown values reject the entire candidate and leave the last applied value in place.
+An absent `MaxConcurrency` key in the effective configuration restores that value. A positive integer overrides it.
+The binder ignores other keys and their children. An invalid, empty, or nested `MaxConcurrency` value leaves the
+last applied limit in place.
 An invalid initial candidate uses the registration value. An update is applied only to the batcher whose registration
 bound the section. One configuration source can intentionally be shared among batchers.
 

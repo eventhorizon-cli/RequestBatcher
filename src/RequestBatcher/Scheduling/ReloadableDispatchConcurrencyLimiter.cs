@@ -120,23 +120,23 @@ internal sealed class ReloadableDispatchConcurrencyLimiter<TRequest> : IDispatch
 
     public void Dispose() => _subscription?.Dispose();
 
-    public ValueTask WaitAsync(CancellationToken cancellationToken)
+    public ValueTask WaitToPullAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        // The dispatch loop claims under the lock after pulling. A concurrent decrease can only cause
-        // it to hold one pulled snapshot until capacity becomes available.
         if (Volatile.Read(ref _active) < Volatile.Read(ref _target))
         {
             return ValueTask.CompletedTask;
         }
 
-        return WaitAsync(claim: false, cancellationToken);
+        return WaitForCapacityAsync(claimSlot: false, cancellationToken);
     }
 
-    public ValueTask AcquireAsync(CancellationToken cancellationToken) =>
-        WaitAsync(claim: true, cancellationToken);
+    public ValueTask AcquireForDispatchAsync(CancellationToken cancellationToken) =>
+        WaitForCapacityAsync(claimSlot: true, cancellationToken);
 
-    private async ValueTask WaitAsync(bool claim, CancellationToken cancellationToken)
+    // Before a pull, the reader only checks capacity. The limit can fall while the pull waits for data,
+    // so after the pull it sets claimSlot to recheck the limit and reserve a slot under the same lock.
+    private async ValueTask WaitForCapacityAsync(bool claimSlot, CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -146,7 +146,7 @@ internal sealed class ReloadableDispatchConcurrencyLimiter<TRequest> : IDispatch
                 cancellationToken.ThrowIfCancellationRequested();
                 if (_active < _target)
                 {
-                    if (claim)
+                    if (claimSlot)
                     {
                         _active++;
                     }

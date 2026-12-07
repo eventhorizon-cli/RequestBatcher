@@ -13,10 +13,10 @@ internal sealed class DispatchConcurrencyLimiter<TRequest> : IDispatchConcurrenc
         _slots = new SemaphoreSlim(_maxConcurrency, _maxConcurrency);
     }
 
-    public ValueTask WaitAsync(CancellationToken cancellationToken) => new(_slots.WaitAsync(cancellationToken));
+    public ValueTask WaitToPullAsync(CancellationToken cancellationToken) => new(_slots.WaitAsync(cancellationToken));
 
     // The fixed limiter already reserved this batch's permit before the pull.
-    public ValueTask AcquireAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask AcquireForDispatchAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
     public void ReleaseUnusedSlot() => _slots.Release();
 

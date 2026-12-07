@@ -16,22 +16,34 @@ namespace RequestBatcher.Tests.Scheduling;
 
 public sealed class ReloadableConcurrencyTests
 {
-    [Fact]
-    public async Task ExecuteAsync_ReloadIncreasesLimitWithQueuedRequests_StartsAdditionalBatches()
+    [Theory]
+    [InlineData(null, 2)]
+    [InlineData("invalid", 4)]
+    public async Task ExecuteAsync_MissingOrInvalidOverrideThenCorrection_StartsQueuedBatchesAtLatestLimit(
+        string? overrideValue, int expectedLimitAfterReload)
     {
-        using var configuration = new TestConfiguration("batcher", "MaxConcurrency", "2");
+        const string key = "batcher:MaxConcurrency";
+        using var configuration = new TestConfiguration();
+        configuration.Set(key, overrideValue);
+
         var probe = new HandlerProbe();
-        await using var provider = CreateProvider(configuration, probe, 2);
+        await using var provider = CreateProvider(configuration, probe, registeredConcurrency: 2);
         var batcher = provider.GetRequiredService<IRequestBatcher<int>>();
+        var limiter = GetLimiter(batcher);
         var requests = Enumerable.Range(0, 8).Select(request => batcher.ExecuteAsync(request)).ToArray();
 
         try
         {
-            await probe.WaitForStartedAsync(0, 1);
-            await probe.WaitForStartedAsync(1, 1);
-            configuration.Set("batcher:MaxConcurrency", "8");
-            await probe.WaitForStartedAsync(7, 1);
-            Assert.Equal(8, probe.MaximumActive);
+            await probe.WaitForStartedAsync(1, 2);
+            AssertLimiter(limiter, target: 2, active: 2);
+
+            configuration.Set(key, "4");
+            await probe.WaitForStartedAsync(3, 4);
+            configuration.Set(key, overrideValue);
+            AssertLimiter(limiter, target: expectedLimitAfterReload, active: 4);
+            configuration.Set(key, "8");
+            await probe.WaitForStartedAsync(7, 8);
+            Assert.Equal(8, probe.Active);
         }
         finally
         {
@@ -104,18 +116,23 @@ public sealed class ReloadableConcurrencyTests
     }
 
     [Fact]
-    public async Task Reload_UnknownKey_RejectsCandidateUntilUnknownValueIsRemoved()
+    public async Task Reload_UnknownKeysAreIgnored_UsesConcurrencyAndRestoresRegisteredValue()
     {
         using var configuration = new TestConfiguration(
             ("batcher", "MaxConcurrency", "5"),
-            ("batcher", "Concurrency", "9"));
+            ("batcher", "BatchSize", "64"),
+            ("batcher", "Nested:Unknown", "ignored"));
         var probe = new HandlerProbe();
         await using var provider = CreateProvider(configuration, probe, 2);
         var limiter = GetLimiter(provider.GetRequiredService<RequestBatchCoordinator<int>>());
 
-        AssertLimiter(limiter, target: 2, active: 0);
-        configuration.Remove("batcher:Concurrency");
         AssertLimiter(limiter, target: 5, active: 0);
+        configuration.Set("batcher:MaxConcurrency", "3");
+        AssertLimiter(limiter, target: 3, active: 0);
+        configuration.Set("batcher:MaxConcurrency", "7");
+        AssertLimiter(limiter, target: 7, active: 0);
+        configuration.Remove("batcher:MaxConcurrency");
+        AssertLimiter(limiter, target: 2, active: 0);
     }
 
     [Fact]
@@ -281,10 +298,10 @@ public sealed class ReloadableConcurrencyTests
             NullLogger<ReloadableDispatchConcurrencyLimiter<int>>.Instance);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await limiter.WaitAsync(timeout.Token);
-        await limiter.AcquireAsync(timeout.Token);
-        await limiter.WaitAsync(timeout.Token);
-        await limiter.AcquireAsync(timeout.Token);
+        await limiter.WaitToPullAsync(timeout.Token);
+        await limiter.AcquireForDispatchAsync(timeout.Token);
+        await limiter.WaitToPullAsync(timeout.Token);
+        await limiter.AcquireForDispatchAsync(timeout.Token);
         var drained = limiter.WaitForDrainAsync();
 
         Assert.False(drained.IsCompleted);
@@ -295,7 +312,7 @@ public sealed class ReloadableConcurrencyTests
     }
 
     [Fact]
-    public async Task WaitAsync_AfterCancellation_AllowsAnotherWait()
+    public async Task WaitToPullAsync_AfterCancellation_AllowsAnotherWait()
     {
         using var configuration = new TestConfiguration("batcher", "MaxConcurrency", "1");
         var options = new RequestBatchOptions<int> { MaxConcurrency = 1 };
@@ -316,19 +333,19 @@ public sealed class ReloadableConcurrencyTests
         using var canceledWaitCancellation = new CancellationTokenSource();
         using var laterWaitCancellation = new CancellationTokenSource();
 
-        await limiter.AcquireAsync(CancellationToken.None);
+        await limiter.AcquireForDispatchAsync(CancellationToken.None);
 
-        var canceledWait = limiter.WaitAsync(canceledWaitCancellation.Token).AsTask();
+        var canceledWait = limiter.WaitToPullAsync(canceledWaitCancellation.Token).AsTask();
         await ObservePendingWaitAsync(limiter).WaitAsync(TimeSpan.FromSeconds(5));
         canceledWaitCancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceledWait);
 
-        var laterWait = limiter.WaitAsync(laterWaitCancellation.Token).AsTask();
+        var laterWait = limiter.WaitToPullAsync(laterWaitCancellation.Token).AsTask();
         await ObservePendingWaitAsync(limiter).WaitAsync(TimeSpan.FromSeconds(5));
         limiter.Release();
         await laterWait.WaitAsync(TimeSpan.FromSeconds(5));
 
-        await limiter.AcquireAsync(CancellationToken.None);
+        await limiter.AcquireForDispatchAsync(CancellationToken.None);
         limiter.Release();
     }
 
@@ -838,7 +855,7 @@ public sealed class ReloadableConcurrencyTests
 
         public ConfigurationRoot Root { get; }
 
-        public void Set(string key, string value) => _provider.SetValue(key, value, reload: true);
+        public void Set(string key, string? value) => _provider.SetValue(key, value, reload: true);
 
         public void Remove(string key) => _provider.RemoveValue(key);
 

@@ -160,7 +160,7 @@ public static partial class RequestBatcherServiceCollectionExtensions
                             return;
                         }
 
-                        section.Bind(candidate, binder => binder.ErrorOnUnknownConfiguration = true);
+                        section.Bind(candidate);
                         if (candidate.MaxConcurrency <= 0)
                         {
                             candidate.Error = "MaxConcurrency must be a positive integer.";

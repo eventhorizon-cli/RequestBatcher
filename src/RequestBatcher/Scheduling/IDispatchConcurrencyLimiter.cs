@@ -8,16 +8,21 @@ namespace RequestBatcher.Scheduling;
 /// </typeparam>
 internal interface IDispatchConcurrencyLimiter<TRequest>
 {
-    // The dispatch loop calls these in sequence before pulling and before starting a batch.
-    ValueTask WaitAsync(CancellationToken cancellationToken);
-
-    ValueTask AcquireAsync(CancellationToken cancellationToken);
+    /// <summary>
+    /// Waits until the dispatch loop can begin pulling the next batch.
+    /// </summary>
+    ValueTask WaitToPullAsync(CancellationToken cancellationToken);
 
     /// <summary>
-    /// Returns the slot reserved by <see cref="WaitAsync"/> when enumeration ends or throws before yielding a batch.
+    /// Ensures the pulled batch holds an execution slot before the dispatch loop starts its handler.
+    /// </summary>
+    ValueTask AcquireForDispatchAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Returns any slot reserved by <see cref="WaitToPullAsync"/> when enumeration ends or throws before yielding a batch.
     /// </summary>
     /// <remarks>
-    /// The reloadable limiter claims a slot in <see cref="AcquireAsync"/> after a batch arrives,
+    /// The reloadable limiter claims a slot in <see cref="AcquireForDispatchAsync"/> after a batch arrives,
     /// so it has no reservation to return here and uses the default implementation.
     /// </remarks>
     void ReleaseUnusedSlot() { }
