@@ -62,7 +62,7 @@ internal sealed class BatchDispatchLoop<TRequest> : IAsyncDisposable
 
             while (true)
             {
-                await _concurrencyLimiter.WaitAsync(dispatchToken).ConfigureAwait(false);
+                await _concurrencyLimiter.WaitToPullAsync(dispatchToken).ConfigureAwait(false);
                 bool enumerationEnded;
                 try
                 {
@@ -80,7 +80,7 @@ internal sealed class BatchDispatchLoop<TRequest> : IAsyncDisposable
                     return;
                 }
 
-                await _concurrencyLimiter.AcquireAsync(dispatchToken).ConfigureAwait(false);
+                await _concurrencyLimiter.AcquireForDispatchAsync(dispatchToken).ConfigureAwait(false);
                 try
                 {
                     StartExecution(enumerator.Current, cancellationToken);

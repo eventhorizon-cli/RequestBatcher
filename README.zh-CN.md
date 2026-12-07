@@ -286,7 +286,8 @@ builder.Services.AddRequestBatcher<PriceLookup, decimal?, CatalogHandler>(
 例如，将 `Batchers:PriceLookup:Runtime:MaxConcurrency` 从 `2` 调到 `8`，配置源发出重载通知后，队列中的请求可以使用新增名额，
 无需等待原来的 Handler 批次结束。
 降低上限时，已开始的 Handler 批次继续执行；只有当前批次数低于新上限时，才会分发新批次。发布 `2` 可以回退。
-删除配置键后，如果其他配置层也没有该键，就恢复到注册时经过校验的值。无效值会保留上一次生效的上限，并记录告警。
+删除 `MaxConcurrency` 后，如果其他配置层也没有该键，就恢复到注册时经过校验的值。
+Batcher 会忽略同一配置节里的其他键。如果 `MaxConcurrency` 的值无效，Batcher 会保留上一次生效的上限，并记录告警。
 成功变更会记录 Batcher 标识和新旧上限。`BatchSize` 和队列配置在注册后保持固定。
 
 ### 参数说明

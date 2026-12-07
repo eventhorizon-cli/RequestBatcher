@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Moq;
@@ -789,6 +790,26 @@ public sealed class RequestBatchCoordinatorTests
                 }));
 
         Assert.Equal(parameterName, exception.ParamName);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void AddRequestBatcher_InvalidRegisteredConcurrencyWithValidReloadableValue_Throws(int maxConcurrency)
+    {
+        using var configuration = new ConfigurationManager { ["Batcher:MaxConcurrency"] = "4" };
+        var services = new ServiceCollection();
+
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            services.AddRequestBatcher<int, TestBatchHandler<int>>(
+                ServiceLifetime.Singleton,
+                options =>
+                {
+                    options.MaxConcurrency = maxConcurrency;
+                    options.BindReloadableOptions(configuration.GetSection("Batcher"));
+                }));
+
+        Assert.Equal(nameof(RequestBatchOptions<int>.MaxConcurrency), exception.ParamName);
     }
 
     [Theory]
