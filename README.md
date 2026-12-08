@@ -25,7 +25,8 @@ Separate concurrent requests can be combined into one batch before a downstream 
 an example: only requests already queued in the same partition can be combined into one handler batch.
 
 **One batch API call does not imply one handler invocation.** Below, A and B each make one batch API call,
-submitting queries for products `[101, 102, 103]` and `[102, 103, 104]` respectively.
+submitting queries for products `[101, 102, 103]` and `[102, 103, 104]` respectively. The diagram shows optional
+partition-key routing, which sends requests for the same product ID to the same partition.
 
 ![Explicit batch splitting and handler deduplication](docs/assets/request-batcher-explicit-batch-merging.svg)
 
@@ -36,7 +37,10 @@ another. Each partition combines queued requests from both submissions into a ha
 then assign responses by `ProductId` to their own requests: four products are queried, and all six requests get a result.
 
 This is one possible grouping. Actual batches depend on enqueue timing, `BatchSize`, and scheduling; equal keys are
-not guaranteed to arrive in one batch.
+not guaranteed to arrive in one batch, and separate batches for the same key can execute concurrently.
+Use one partition by default. For very high request volumes with a high proportion of duplicate requests, consider
+multiple partitions keyed by product ID so equal keys route together and the Handler can deduplicate within each batch.
+Multiple partitions can also split batches, so compare batch sizes, downstream calls, and latency under the actual workload.
 
 ## How Requests Are Batched: Opportunistic Merging
 
@@ -118,22 +122,28 @@ Requests are held in memory and cannot be recovered after a process failure.
 ## When to Use It
 
 **Independent read-only queries are the recommended starting point**: database lookups, cache reads, and downstream
-batch-query APIs. They can often share a batch or deduplicate equivalent queries without introducing write side effects.
-Requests must still be independent, temporary in-memory queuing must be acceptable, and the downstream operation
-must benefit from receiving multiple items:
+batch-query APIs. They can often share a batch, and the Handler can deduplicate requests with the same query criteria
+within that batch, for example by querying a repeated product ID once. Requests must still be independent, temporary
+in-memory queuing must be acceptable, and the downstream operation must benefit from receiving multiple items:
 
 - database queries that can fetch multiple IDs together, cache multi-gets, and downstream batch reads;
 - short traffic bursts where internal queue capacity and downstream concurrency must be bounded;
-- work where caller cancellation should discard only requests that have not been dispatched, while dispatched work
-  must be allowed to finish independently of that caller;
 - related requests that benefit from batch-level merging without relying on handler ordering.
 
-Batch `INSERT`, `UPDATE`, `UPSERT`, and cache writes are also possible, but the application must handle retry
+## Scenarios That Need Careful Evaluation
+
+**Batch writes.** Batch `INSERT`, `UPDATE`, `UPSERT`, and cache writes are possible, but the application must handle retry
 idempotency, concurrent writes across batches, and transaction boundaries. Even equal partition keys do not serialize
 handler execution. If partial success within one handler invocation would leave inconsistent state, execute that
 invocation in one transaction. A single submission can span several handler batches, so a transaction per handler
 does not make the entire submission atomic. RequestBatcher propagates the handler outcome but cannot roll back
 writes that have already been committed or recover pending work after a process failure.
+
+**Redis workloads are not necessarily a good fit.** StackExchange.Redis already supports pipelining and connection
+multiplexing, so batching savings may not offset RequestBatcher's queueing, scheduling, and result dispatch costs.
+Poorly chosen `BatchSize`, `MaxConcurrency`, or other settings can also reduce throughput and increase tail latency.
+If the caller already has a set of keys, consider using `MGET`/`MSET` directly. Before introducing RequestBatcher to
+combine individual requests, compare throughput, P95/P99 latency, and memory allocations against direct Redis client use.
 
 ## When Not to Use It
 
@@ -147,12 +157,6 @@ RequestBatcher is not a durable background queue or a transaction coordinator:
 - An in-flight downstream operation must stop as soon as its individual caller disconnects, times out, or cancels.
   One handler batch can contain requests from several callers, so caller cancellation tokens are not forwarded to the
   handler and cannot cancel the shared handler call.
-
-**Redis workloads are not necessarily a good fit.** StackExchange.Redis already supports pipelining and connection
-multiplexing, so batching savings may not offset RequestBatcher's queueing, scheduling, and result dispatch costs.
-Poorly chosen `BatchSize`, `MaxConcurrency`, or other settings can also reduce throughput and increase tail latency.
-If the caller already has a set of keys, consider using `MGET`/`MSET` directly. Before introducing RequestBatcher to
-combine individual requests, compare throughput, P95/P99 latency, and memory allocations against direct Redis client use.
 
 ## Installation and DI Registration
 

@@ -61,6 +61,12 @@ window. A caller cancellation can remove work only before handler dispatch; it c
 dispatch. Do not use it when a side effect must remain inside the caller's transaction or must stop immediately when one
 caller disconnects.
 
+## Scenarios That Need Careful Evaluation
+
+**Batch writes.** The application must handle concurrent writes across batches, transaction boundaries, and retry
+idempotency. A transaction per Handler batch does not make an entire submission atomic. See
+[When to Use It](https://github.com/eventhorizon-cli/RequestBatcher#scenarios-that-need-careful-evaluation).
+
 **Redis workloads are not necessarily a good fit.** StackExchange.Redis already supports pipelining and connection
 multiplexing, so batching savings may not offset RequestBatcher's queueing, scheduling, and result dispatch costs.
 Poorly chosen `BatchSize`, `MaxConcurrency`, or other settings can also reduce throughput and increase tail latency.
