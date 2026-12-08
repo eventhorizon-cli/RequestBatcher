@@ -33,11 +33,11 @@ using Npgsql;
 using RequestBatcher;
 using RequestBatcher.Delegates;
 
-services.AddSingleton<NpgsqlDataSource>(
+builder.Services.AddSingleton<NpgsqlDataSource>(
     _ => new NpgsqlDataSourceBuilder(connectionString).Build());
-services.AddKeyedScoped<PriceStore>("catalog");
+builder.Services.AddKeyedScoped<PriceStore>("catalog");
 
-services.AddDelegateRequestBatcher<PriceUpdate>(options =>
+builder.Services.AddDelegateRequestBatcher<PriceUpdate>(options =>
 {
     options.BatchSize = 100;
     options.MaxConcurrency = 4;
@@ -45,7 +45,7 @@ services.AddDelegateRequestBatcher<PriceUpdate>(options =>
     options.FullMode = RequestBatchFullMode.Wait;
     options.UsePartitionKey(update => update.ProductId, partitionCount: 8);
 });
-services.AddDelegateRequestBatcher<int, decimal?>(
+builder.Services.AddDelegateRequestBatcher<int, decimal?>(
     batcherName: "price",
     configure: options =>
     {
@@ -53,6 +53,7 @@ services.AddDelegateRequestBatcher<int, decimal?>(
         options.MaxConcurrency = 4;
         options.MaxPendingRequests = 10_000;
         options.FullMode = RequestBatchFullMode.Wait;
+        options.BindReloadableOptions(builder.Configuration.GetSection("Batchers:Price:Reloadable"));
         options.UsePartitionKey(id => id, partitionCount: 8);
     });
 ```
@@ -135,6 +136,8 @@ dotnet run --project samples/RequestBatcher.Delegates/RequestBatcher.Delegates.c
 
 The API listens on `http://localhost:5081` and creates the `product_prices` table at startup. The database uses host
 port `54330` and database `requestbatcher_delegates`, so it can run beside the other PostgreSQL sample.
+The price batcher's `MaxConcurrency` can be changed in `appsettings.json` under `Batchers:Price:Reloadable`;
+its registration value of `4` is the fallback.
 
 Seed a price:
 

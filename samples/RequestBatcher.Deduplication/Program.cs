@@ -31,6 +31,7 @@ builder.Services.AddRequestBatcher<int, decimal?, PriceQueryHandler>(
         options.MaxConcurrency = 4;
         options.MaxPendingRequests = 10_000;
         options.FullMode = RequestBatchFullMode.Wait;
+        options.BindReloadableOptions(builder.Configuration.GetSection("Batchers:Price:Reloadable"));
         // Optional: equal product IDs share one of eight keyed partitions; omit this line to use one shared partition.
         options.UsePartitionKey(static productId => productId, partitionCount: 8);
     });

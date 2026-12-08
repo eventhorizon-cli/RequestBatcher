@@ -30,6 +30,7 @@ builder.Services.AddDelegateRequestBatcher<int, decimal?>(
         options.MaxConcurrency = 4;
         options.MaxPendingRequests = 10_000;
         options.FullMode = RequestBatchFullMode.Wait;
+        options.BindReloadableOptions(builder.Configuration.GetSection("Batchers:Price:Reloadable"));
         // Optional: equal IDs route consistently; separate batches can still execute concurrently.
         options.UsePartitionKey(static productId => productId, partitionCount: 8);
     });

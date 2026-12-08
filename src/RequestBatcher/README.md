@@ -199,12 +199,17 @@ Services are injected through parameters and resolved per Handler batch. A pipel
 named batcher for a different Handler. Registration has no lifetime argument. Delegate binding requires dynamic code
 and does not support NativeAOT or trimming. See the [complete delegate example and parameter rules](https://github.com/eventhorizon-cli/RequestBatcher#delegate-handlers).
 
+Use `BindReloadableOptions` in the registration callback to [reload `MaxConcurrency`](#reloading-maxconcurrency),
+the only option currently supported for runtime updates.
+
 ### Named Batchers and Primitive Requests
 
 For `int`, `string`, and other shared request types, prefer a distinct batcher name for each business operation.
 Names select independent Handlers, queues, capacities, and concurrency limits. Both typed and delegate registrations
-accept `batcherName`; callers resolve the matching keyed service. Names are case-sensitive and cannot be empty or
-whitespace. See [Named RequestBatcher and keyed injection](https://github.com/eventhorizon-cli/RequestBatcher#named-requestbatcher-instances-and-primitive-requests).
+accept `batcherName`; callers resolve the matching keyed service. Within one service collection, each request type can
+have one unnamed batcher and multiple batchers with different names. A request type and name can be registered only once,
+even with different response types or registration modes. Duplicate registration throws `InvalidOperationException`.
+Names are case-sensitive and cannot be null, empty, or whitespace. See [Named RequestBatcher and keyed injection](https://github.com/eventhorizon-cli/RequestBatcher#named-requestbatcher-instances-and-primitive-requests).
 
 ### Partition-Key Routing
 
@@ -266,26 +271,63 @@ For a runnable comparison using an editable mock Handler, see the [Agent's confi
 
 ### Reloading MaxConcurrency
 
+The following example uses a `Reloadable` section in `appsettings.json`. The application chooses the configuration
+source and section name. Choose either the typed-handler or delegate-handler registration below. The typed example uses
+`PriceByIdHandler` from the [named registration example](https://github.com/eventhorizon-cli/RequestBatcher#named-requestbatcher-instances-and-primitive-requests).
+
 ```csharp
-builder.Services.AddRequestBatcher<PriceLookup, decimal?, CatalogHandler>(
-    "PriceLookup",
-    ServiceLifetime.Singleton,
+builder.Services.AddRequestBatcher<int, decimal?, PriceByIdHandler>(
+    "price",
+    ServiceLifetime.Scoped,
     options =>
     {
         options.MaxConcurrency = 2;
         options.BindReloadableOptions(
-            builder.Configuration.GetSection("Batchers:PriceLookup:Runtime"));
+            builder.Configuration.GetSection("Batchers:Price:Reloadable"));
     });
 ```
 
-For example, setting `Batchers:PriceLookup:Runtime:MaxConcurrency` to `8` increases the limit for this batcher after
-the provider emits a reload notification. Queued requests can use the additional slots while existing Handler batches
-continue. Existing Handler batches also continue when the limit is lowered, and new
-batches wait until the active count is below the new limit. The application can publish `2` to revert, or remove
-the key to use the validated registration value when no lower-priority source supplies it. The batcher ignores other
-keys in the bound section. If `MaxConcurrency` is invalid, the batcher keeps the last applied limit and logs a warning.
-A successful change is logged with the batcher identity and limits.
-`BatchSize` and queue settings remain fixed at registration.
+Delegate handlers can use the same section. Reloading `MaxConcurrency` is supported for request-only and
+request/response batchers, including default and named registrations:
+
+```csharp
+builder.Services.AddDelegateRequestBatcher<int, decimal?>(
+    "price",
+    options =>
+    {
+        options.MaxConcurrency = 2;
+        options.BindReloadableOptions(
+            builder.Configuration.GetSection("Batchers:Price:Reloadable"));
+    });
+```
+
+Example `appsettings.json`:
+
+```json
+{
+  "Batchers": {
+    "Price": {
+      "Reloadable": {
+        "MaxConcurrency": 2
+      }
+    }
+  }
+}
+```
+
+`Reloadable` currently supports only `MaxConcurrency` and ignores other keys. The registration value of
+`MaxConcurrency` is the fallback. It must be greater than zero, is validated at registration, and defaults to `1` if
+not set explicitly. This example sets it to `2`. The batcher uses that validated value when the reloadable setting is
+absent or invalid when first read.
+
+Use a configuration provider that supports reload notifications, such as a JSON provider with `reloadOnChange: true`.
+For example, changing `Batchers:Price:Reloadable:MaxConcurrency` from `2` to `8` allows queued requests to use the
+additional slots when the provider reloads and the effective value changes. Existing Handler batches continue when
+the limit is lowered, and new batches wait until the active count is below the new limit.
+
+Removing `MaxConcurrency` restores the validated registration value when no other configuration source supplies it.
+An invalid update keeps the last applied limit and logs a warning. A successful change is logged with the batcher
+identity and limits.
 
 ### Configuration Reference
 

@@ -271,24 +271,60 @@ builder.Services.AddRequestBatcher<ProductQueryItem, ProductBatchHandler>(
 
 ### 动态调整 MaxConcurrency
 
+下面以 `appsettings.json` 中的 `Reloadable` 配置节为例。配置源和配置节名称由应用决定，以下 Handler 类和委托的
+注册方式选择一种即可。Handler 类示例使用[命名注册示例](#named-requestbatcher-与基础类型请求)中的 `PriceByIdHandler`。
+
 ```csharp
-builder.Services.AddRequestBatcher<PriceLookup, decimal?, CatalogHandler>(
-    "PriceLookup",
-    ServiceLifetime.Singleton,
+builder.Services.AddRequestBatcher<int, decimal?, PriceByIdHandler>(
+    "price",
+    ServiceLifetime.Scoped,
     options =>
     {
         options.MaxConcurrency = 2;
         options.BindReloadableOptions(
-            builder.Configuration.GetSection("Batchers:PriceLookup:Runtime"));
+            builder.Configuration.GetSection("Batchers:Price:Reloadable"));
     });
 ```
 
-例如，将 `Batchers:PriceLookup:Runtime:MaxConcurrency` 从 `2` 调到 `8`，配置源发出重载通知后，队列中的请求可以使用新增名额，
-无需等待原来的 Handler 批次结束。
-降低上限时，已开始的 Handler 批次继续执行；只有当前批次数低于新上限时，才会分发新批次。发布 `2` 可以回退。
-删除 `MaxConcurrency` 后，如果其他配置层也没有该键，就恢复到注册时经过校验的值。
-Batcher 会忽略同一配置节里的其他键。如果 `MaxConcurrency` 的值无效，Batcher 会保留上一次生效的上限，并记录告警。
-成功变更会记录 Batcher 标识和新旧上限。`BatchSize` 和队列配置在注册后保持固定。
+委托 Handler 也可以使用相同的配置节。无返回值和带返回值的 Batcher、默认注册和命名注册均支持动态调整
+`MaxConcurrency`：
+
+```csharp
+builder.Services.AddDelegateRequestBatcher<int, decimal?>(
+    "price",
+    options =>
+    {
+        options.MaxConcurrency = 2;
+        options.BindReloadableOptions(
+            builder.Configuration.GetSection("Batchers:Price:Reloadable"));
+    });
+```
+
+示例 `appsettings.json`：
+
+```json
+{
+  "Batchers": {
+    "Price": {
+      "Reloadable": {
+        "MaxConcurrency": 2
+      }
+    }
+  }
+}
+```
+
+`Reloadable` 目前仅支持动态调整 `MaxConcurrency`，同一配置节里的其他键会被忽略。注册时的 `MaxConcurrency`
+是回退值，必须大于 0，并在注册时校验；未显式设置时默认值为 `1`。本例将回退值设为 `2`。如果重载配置中没有
+`MaxConcurrency`，或首次读取的值无效，就使用经过校验的注册值。
+
+应用需要使用支持重载通知的配置源，例如设置了 `reloadOnChange: true` 的 JSON 配置源。将有效的
+`Batchers:Price:Reloadable:MaxConcurrency` 从 `2` 改为 `8` 后，如果最终配置值发生变化，配置源发出重载通知时，
+队列中的请求可以使用新增名额，无需等待原来的 Handler 批次结束。降低上限时，已开始的 Handler 批次继续执行；
+只有当前批次数低于新上限时，才会分发新批次。
+
+删除 `MaxConcurrency` 后，如果其他配置层也没有该键，就恢复到注册时经过校验的值。如果更新的值无效，Batcher 会保留
+上一次生效的上限并记录告警；成功变更会记录 Batcher 标识和新旧上限。
 
 ### 参数说明
 
@@ -616,8 +652,12 @@ Handler 每次最多处理 `BatchSize` 个请求，并按拉取时队列中的�
 
 ## Named RequestBatcher 与基础类型请求
 
-请求可以直接使用商品 ID。多种操作使用相同请求类型时，通过 `batcherName` 重载区分，例如 `"price"` 和
-`"stock"` 都可以使用 `int`，各自拥有独立的 Handler、配置、队列容量和并发限制。命名注册可以与原有默认注册共存。
+请求可以直接使用商品 ID。在同一个服务集合中，同一请求类型最多注册一个未命名 Batcher，也可以用不同名称注册多个
+命名 Batcher。例如，`"price"` 和 `"stock"` 都可以使用 `int`，并与未命名的 `int` Batcher 共存。
+各个 Batcher 拥有独立的 Handler、配置、队列容量和并发限制。
+
+同一请求类型与名称只能注册一次，即使响应类型不同，或分别使用 Handler 类型和委托注册也会冲突。
+重复注册会抛出 `InvalidOperationException`；名称区分大小写，不能为 `null`、空字符串或纯空白。
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
@@ -699,8 +739,8 @@ public sealed class PricesController : ControllerBase
 使用 MVC Controller 时注册 `AddControllers()` 并调用 `MapControllers()`。当前 PostgreSQL 示例使用 Minimal API，
 同样在 Endpoint 参数上标注 `[FromKeyedServices("price")]`。无返回值重载也支持 `batcherName`。
 
-名称区分大小写，不能为 `null`、空字符串或纯空白。同一请求类型与名称只能注册一条管线，包括不同返回类型的情况。
-默认服务继续使用原有不带名称的重载。各个 Batcher 的参数通过注册回调配置，注册后固定，不支持运行时调整。
+默认服务继续使用原有不带名称的重载。各个 Batcher 的参数通过注册回调配置。绑定可重载配置后，可以在运行时调整
+`MaxConcurrency`，其他参数在注册后保持固定。
 `UsePartitionKey` 仅负责选定 Batcher 内部的请求路由，不负责选择 Batcher，也不保证 Handler 批次串行执行。
 
 [命名与默认注册的性能对比](docs/evaluations/named-batching/README.md)保持请求、响应类型、Handler 和批处理配置一致，
@@ -720,6 +760,8 @@ public sealed class PricesController : ControllerBase
 **Handler 必须使用静态实现，不捕获局部变量或实例状态**。Lambda、匿名方法和局部函数要显式加 `static`，
 方法组应指向普通或泛型静态方法；所需服务通过参数注入。
 委托可以直接传入，也可以通过变量、字段、参数、属性或工厂传递，支持显式创建、括号和类型转换。
+
+注册时可以通过 `BindReloadableOptions` 绑定配置，目前仅支持[动态调整 `MaxConcurrency`](#动态调整-maxconcurrency)。
 
 使用 `AddDelegateRequestBatcher` 注册请求、响应类型及批处理选项，不需要提供 Handler 类型：
 

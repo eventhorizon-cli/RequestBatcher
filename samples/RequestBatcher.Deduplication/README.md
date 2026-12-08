@@ -44,13 +44,14 @@ structured `PriceUpdate` pipeline. The public API can be used like this:
 using Microsoft.Extensions.DependencyInjection;
 using RequestBatcher;
 
-services.AddRequestBatcher<int, decimal?, PriceQueryHandler>(
+builder.Services.AddRequestBatcher<int, decimal?, PriceQueryHandler>(
     batcherName: "price",
     handlerLifetime: ServiceLifetime.Scoped,
     configure: options =>
     {
         options.BatchSize = 100;
         options.MaxConcurrency = 4;
+        options.BindReloadableOptions(builder.Configuration.GetSection("Batchers:Price:Reloadable"));
         options.UsePartitionKey(id => id, partitionCount: 8);
     });
 
@@ -83,8 +84,8 @@ Run the API:
 dotnet run --project samples/RequestBatcher.Deduplication/RequestBatcher.Deduplication.csproj
 ```
 
-The API creates the `product_prices` table at startup. RequestBatcher options stay directly in `Program.cs`; the
-PostgreSQL connection string and ASP.NET Core logging settings remain in `appsettings.json`.
+The API creates the `product_prices` table at startup. The price batcher's `MaxConcurrency` can be changed in
+`appsettings.json` under `Batchers:Price:Reloadable`; its registration value of `4` is the fallback.
 
 ## Endpoints
 
