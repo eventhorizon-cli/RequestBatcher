@@ -21,24 +21,25 @@ Partition 路由保证相同 Key 进入同一个 Partition，但不保证不同�
 批次完成前释放该 Scope；数据库 DataSource 是应用 Singleton。
 
 ```csharp
-services.AddSingleton<NpgsqlDataSource>(
+builder.Services.AddSingleton<NpgsqlDataSource>(
     _ => new NpgsqlDataSourceBuilder(connectionString).Build());
-services.AddKeyedScoped<PriceStore>("catalog");
+builder.Services.AddKeyedScoped<PriceStore>("catalog");
 
-services.AddDelegateRequestBatcher<PriceUpdate>(options =>
+builder.Services.AddDelegateRequestBatcher<PriceUpdate>(options =>
 {
     options.BatchSize = 100;
     options.MaxConcurrency = 4;
     options.MaxPendingRequests = 10_000;
     options.UsePartitionKey(update => update.ProductId, partitionCount: 8);
 });
-services.AddDelegateRequestBatcher<int, decimal?>(
+builder.Services.AddDelegateRequestBatcher<int, decimal?>(
     batcherName: "price",
     configure: options =>
     {
         options.BatchSize = 100;
         options.MaxConcurrency = 4;
         options.MaxPendingRequests = 10_000;
+        options.BindReloadableOptions(builder.Configuration.GetSection("Batchers:Price:Reloadable"));
         options.UsePartitionKey(id => id, partitionCount: 8);
     });
 ```
@@ -53,6 +54,9 @@ Handler 必须使用不捕获局部变量或实例状态的静态实现；依赖
 docker compose -f samples/RequestBatcher.Delegates/compose.yaml up -d
 dotnet run --project samples/RequestBatcher.Delegates/RequestBatcher.Delegates.csproj
 ```
+
+价格查询 Batcher 的 `MaxConcurrency` 可以在 `appsettings.json` 的 `Batchers:Price:Reloadable` 配置节中动态调整，
+注册值 `4` 用作回退。
 
 提交写入和查询：
 

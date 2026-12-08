@@ -19,13 +19,14 @@
 查询管线通过 `batcherName: "price"` 注册，与未命名的结构化 `PriceUpdate` 写入管线相互独立：
 
 ```csharp
-services.AddRequestBatcher<int, decimal?, PriceQueryHandler>(
+builder.Services.AddRequestBatcher<int, decimal?, PriceQueryHandler>(
     batcherName: "price",
     handlerLifetime: ServiceLifetime.Scoped,
     configure: options =>
     {
         options.BatchSize = 100;
         options.MaxConcurrency = 4;
+        options.BindReloadableOptions(builder.Configuration.GetSection("Batchers:Price:Reloadable"));
         options.UsePartitionKey(id => id, partitionCount: 8);
     });
 
@@ -43,7 +44,8 @@ docker compose -f samples/RequestBatcher.Deduplication/compose.yaml up -d
 dotnet run --project samples/RequestBatcher.Deduplication/RequestBatcher.Deduplication.csproj
 ```
 
-API 启动时会创建 `product_prices` 表。连接字符串和日志配置在 `appsettings.json` 中，RequestBatcher 配置在 `Program.cs` 中。
+API 启动时会创建 `product_prices` 表。价格查询 Batcher 的 `MaxConcurrency` 可以在 `appsettings.json` 的
+`Batchers:Price:Reloadable` 配置节中动态调整，注册值 `4` 用作回退。
 
 提交写入并查询：
 
